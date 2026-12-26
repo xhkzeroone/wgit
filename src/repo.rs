@@ -1,0 +1,498 @@
+//! One repository tab: its state, and the git jobs that run on worker threads.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use crate::diff::Diff;
+use crate::git::{self, Commit, CommitDetail, FileEntry, Ran, Refs, Status};
+use crate::graph::{self, Row};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Changes,
+    History,
+    Stashes,
+    Console,
+}
+
+/// What the diff pane shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffKey {
+    Work {
+        path: String,
+        staged: bool,
+    },
+    Commit {
+        hash: String,
+        path: String,
+        orig: Option<String>,
+    },
+    Stash(usize),
+}
+
+/// What to do once an operation succeeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    Nothing,
+    /// A commit was made: clear the message box.
+    Committed,
+}
+
+enum Msg {
+    Status(Result<Status, String>),
+    Refs(Result<Refs, String>),
+    Log(u64, Result<Vec<Commit>, String>),
+    Detail(String, Result<CommitDetail, String>),
+    Diff(DiffKey, Result<String, String>),
+    Op {
+        label: String,
+        result: Result<String, String>,
+        ran: Vec<Ran>,
+        after: After,
+    },
+    Identity(String),
+    LastMessage(String),
+}
+
+/// Runs the git commands of one operation and keeps them for the console.
+pub struct Runner {
+    pub root: PathBuf,
+    pub ran: Vec<Ran>,
+}
+
+impl Runner {
+    pub fn git(&mut self, args: &[&str]) -> Result<String, String> {
+        self.git_in(args, None)
+    }
+    pub fn git_in(&mut self, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
+        let (r, ran) = git::op(&self.root, args, input);
+        self.ran.push(ran);
+        r
+    }
+}
+
+pub struct RepoTab {
+    pub id: String,
+    pub root: PathBuf,
+    pub git_dir: PathBuf,
+    pub name: String,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    ctx: egui::Context,
+
+    pub view: View,
+    pub status: Option<Status>,
+    pub status_err: Option<String>,
+    status_running: bool,
+    status_again: bool,
+    pub last_refresh: Instant,
+    pub refs: Refs,
+
+    pub log: Vec<Commit>,
+    pub graph: Vec<Row>,
+    pub log_limit: usize,
+    log_gen: u64,
+    pub log_loading: bool,
+    pub log_loaded: bool,
+    /// Only this branch in the history (`None` = all).
+    pub log_branch: Option<String>,
+    pub log_filter: String,
+    pub sel_commit: Option<String>,
+    pub detail: Option<CommitDetail>,
+    pub sel_change: Option<usize>,
+
+    pub sel_file: Option<(String, bool)>,
+    pub sel_stash: Option<usize>,
+    pub diff_key: Option<DiffKey>,
+    /// Raw patch text and its parsed form.
+    pub diff: Option<(String, Diff)>,
+    pub diff_err: Option<String>,
+
+    pub message: String,
+    pub amend: bool,
+    pub signoff: bool,
+    pub run_hooks: bool,
+    pub identity: String,
+
+    pub busy: Option<String>,
+    pub error: Option<String>,
+    pub notice: Option<(String, Instant)>,
+    pub console: Vec<Ran>,
+}
+
+impl RepoTab {
+    pub fn open(ctx: &egui::Context, id: String, root: PathBuf) -> Result<RepoTab, String> {
+        let git_dir =
+            git::git_dir(&root).ok_or_else(|| tr!("error.not_repo", path = root.display()))?;
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.display().to_string());
+        let (tx, rx) = channel();
+        let mut t = RepoTab {
+            id,
+            root,
+            git_dir,
+            name,
+            tx,
+            rx,
+            ctx: ctx.clone(),
+            view: View::Changes,
+            status: None,
+            status_err: None,
+            status_running: false,
+            status_again: false,
+            last_refresh: Instant::now(),
+            refs: Refs::default(),
+            log: vec![],
+            graph: vec![],
+            log_limit: 1000,
+            log_gen: 0,
+            log_loading: false,
+            log_loaded: false,
+            log_branch: None,
+            log_filter: String::new(),
+            sel_commit: None,
+            detail: None,
+            sel_change: None,
+            sel_file: None,
+            sel_stash: None,
+            diff_key: None,
+            diff: None,
+            diff_err: None,
+            message: String::new(),
+            amend: false,
+            signoff: false,
+            run_hooks: true,
+            identity: String::new(),
+            busy: None,
+            error: None,
+            notice: None,
+            console: vec![],
+        };
+        t.refresh();
+        let root = t.root.clone();
+        t.spawn(move || Msg::Identity(git::identity(&root)));
+        Ok(t)
+    }
+
+    fn spawn(&self, f: impl FnOnce() -> Msg + Send + 'static) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            ctx.request_repaint();
+        });
+    }
+
+    // ---- loading ----------------------------------------------------------------------------
+
+    /// Status and refs (and the history, if it was loaded).
+    pub fn refresh(&mut self) {
+        self.last_refresh = Instant::now();
+        self.refresh_status();
+        let root = self.root.clone();
+        self.spawn(move || Msg::Refs(git::refs(&root)));
+        if self.log_loaded || self.view == View::History {
+            self.load_log();
+        }
+    }
+
+    pub fn refresh_status(&mut self) {
+        if self.status_running {
+            self.status_again = true;
+            return;
+        }
+        self.status_running = true;
+        let (root, gd) = (self.root.clone(), self.git_dir.clone());
+        self.spawn(move || Msg::Status(git::status(&root, &gd)));
+    }
+
+    pub fn load_log(&mut self) {
+        self.log_gen += 1;
+        self.log_loading = true;
+        self.log_loaded = true;
+        let (root, generation, limit) = (self.root.clone(), self.log_gen, self.log_limit);
+        let revs: Vec<String> = self.log_branch.iter().cloned().collect();
+        self.spawn(move || Msg::Log(generation, git::log(&root, &revs, limit)));
+    }
+
+    pub fn select_commit(&mut self, hash: &str) {
+        if self.sel_commit.as_deref() == Some(hash) {
+            return;
+        }
+        self.sel_commit = Some(hash.to_owned());
+        self.detail = None;
+        self.sel_change = None;
+        self.diff = None;
+        self.diff_key = None;
+        let (root, h) = (self.root.clone(), hash.to_owned());
+        self.spawn(move || {
+            let d = git::commit_detail(&root, &h);
+            Msg::Detail(h, d)
+        });
+    }
+
+    pub fn show_diff(&mut self, key: DiffKey) {
+        self.diff_key = Some(key.clone());
+        self.diff_err = None;
+        let root = self.root.clone();
+        let entry = match &key {
+            DiffKey::Work { path, .. } => self
+                .status
+                .as_ref()
+                .and_then(|s| s.files.iter().find(|f| &f.path == path).cloned()),
+            _ => None,
+        };
+        self.spawn(move || {
+            let r = match &key {
+                DiffKey::Work { staged, .. } => match entry {
+                    Some(f) => git::file_diff(&root, &f, *staged),
+                    None => Ok(String::new()),
+                },
+                DiffKey::Commit { hash, path, orig } => {
+                    git::commit_file_diff(&root, hash, path, orig.as_deref())
+                }
+                DiffKey::Stash(i) => git::stash_diff(&root, *i),
+            };
+            Msg::Diff(key, r)
+        });
+    }
+
+    pub fn select_file(&mut self, path: &str, staged: bool) {
+        self.sel_file = Some((path.to_owned(), staged));
+        self.show_diff(DiffKey::Work {
+            path: path.to_owned(),
+            staged,
+        });
+    }
+
+    pub fn select_stash(&mut self, i: usize) {
+        self.sel_stash = Some(i);
+        self.show_diff(DiffKey::Stash(i));
+    }
+
+    pub fn set_amend(&mut self, on: bool) {
+        self.amend = on;
+        if on && self.message.trim().is_empty() {
+            let root = self.root.clone();
+            self.spawn(move || Msg::LastMessage(git::last_message(&root)));
+        }
+    }
+
+    // ---- operations -------------------------------------------------------------------------
+
+    /// Run an operation that changes the repository (one at a time).
+    pub fn op(
+        &mut self,
+        label: String,
+        after: After,
+        f: impl FnOnce(&mut Runner) -> Result<String, String> + Send + 'static,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(label.clone());
+        self.error = None;
+        let root = self.root.clone();
+        self.spawn(move || {
+            let mut r = Runner { root, ran: vec![] };
+            let result = f(&mut r);
+            Msg::Op {
+                label,
+                result,
+                ran: r.ran,
+                after,
+            }
+        });
+    }
+
+    /// Shorthand: one git command.
+    pub fn git_op(&mut self, label: String, args: Vec<String>) {
+        self.op(label, After::Nothing, move |r| {
+            r.git(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        });
+    }
+
+    /// Apply results from the workers. Call every frame.
+    pub fn poll(&mut self) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Status(r) => {
+                    self.status_running = false;
+                    match r {
+                        Ok(s) => {
+                            self.status = Some(s);
+                            self.status_err = None;
+                        }
+                        Err(e) => self.status_err = Some(e),
+                    }
+                    self.after_status();
+                    if std::mem::take(&mut self.status_again) {
+                        self.refresh_status();
+                    }
+                }
+                Msg::Refs(r) => {
+                    if let Ok(r) = r {
+                        // a stash went away
+                        if self.sel_stash.is_some_and(|i| i >= r.stashes.len()) {
+                            self.sel_stash = None;
+                            if matches!(self.diff_key, Some(DiffKey::Stash(_))) {
+                                self.diff_key = None;
+                                self.diff = None;
+                            }
+                        }
+                        self.refs = r;
+                    }
+                }
+                Msg::Log(g, r) => {
+                    if g == self.log_gen {
+                        self.log_loading = false;
+                        match r {
+                            Ok(v) => {
+                                self.graph = graph::layout(&v);
+                                self.log = v;
+                            }
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                }
+                Msg::Detail(h, r) => {
+                    if self.sel_commit.as_deref() == Some(h.as_str()) {
+                        match r {
+                            Ok(d) => {
+                                let first =
+                                    d.files.first().map(|c| (c.path.clone(), c.orig.clone()));
+                                self.detail = Some(d);
+                                if let Some((path, orig)) = first {
+                                    self.sel_change = Some(0);
+                                    self.show_diff(DiffKey::Commit {
+                                        hash: h,
+                                        path,
+                                        orig,
+                                    });
+                                }
+                            }
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                }
+                Msg::Diff(k, r) => {
+                    if self.diff_key.as_ref() == Some(&k) {
+                        match r {
+                            Ok(text) => {
+                                let d = Diff::parse(&text);
+                                self.diff = Some((text, d));
+                                self.diff_err = None;
+                            }
+                            Err(e) => {
+                                self.diff = None;
+                                self.diff_err = Some(e);
+                            }
+                        }
+                    }
+                }
+                Msg::Op {
+                    label,
+                    result,
+                    ran,
+                    after,
+                } => {
+                    self.busy = None;
+                    self.console.extend(ran);
+                    if self.console.len() > 500 {
+                        let n = self.console.len() - 500;
+                        self.console.drain(..n);
+                    }
+                    match result {
+                        Ok(_) => {
+                            self.notice = Some((tr!("notice.done", what = label), Instant::now()));
+                            if after == After::Committed {
+                                self.message.clear();
+                                self.amend = false;
+                            }
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                    self.refresh();
+                    if self.view == View::History {
+                        self.load_log();
+                    }
+                }
+                Msg::Identity(s) => self.identity = s,
+                Msg::LastMessage(m) => {
+                    if self.amend && self.message.trim().is_empty() {
+                        self.message = m;
+                    }
+                }
+            }
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(4))
+        {
+            self.notice = None;
+        }
+    }
+
+    /// The status changed: keep the selected file and its diff in step.
+    fn after_status(&mut self) {
+        let Some((path, staged)) = self.sel_file.clone() else {
+            return;
+        };
+        let still = self.files().any(|f| {
+            f.path == path
+                && if staged {
+                    f.staged()
+                } else {
+                    f.unstaged() || f.kind != git::Kind::Changed
+                }
+        });
+        let other = self.files().find(|f| f.path == path).map(|f| f.staged());
+        if still {
+            if self.view == View::Changes {
+                self.show_diff(DiffKey::Work { path, staged });
+            }
+        } else if let Some(s) = other {
+            // staged / unstaged entirely: follow the file to the other list
+            self.select_file(&path, s);
+        } else {
+            self.sel_file = None;
+            if matches!(self.diff_key, Some(DiffKey::Work { .. })) {
+                self.diff_key = None;
+                self.diff = None;
+            }
+        }
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = &FileEntry> {
+        self.status.iter().flat_map(|s| s.files.iter())
+    }
+
+    pub fn branch_label(&self) -> String {
+        match &self.status {
+            Some(s) => match &s.branch {
+                Some(b) => b.clone(),
+                None => s
+                    .oid
+                    .as_deref()
+                    .map(|o| format!("{} ({})", &o[..o.len().min(8)], tr!("branch.detached")))
+                    .unwrap_or_default(),
+            },
+            None => String::new(),
+        }
+    }
+
+    pub fn change_count(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        self.files()
+            .filter(|f| seen.insert(f.path.as_str()))
+            .count()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+}

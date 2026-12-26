@@ -1,0 +1,248 @@
+app:
+  name: WGit
+  title: "%{name} - WGit"
+tab:
+  start: Start
+  on_branch: "On branch %{name}"
+about:
+  title: About WGit
+  version: "Version %{v}"
+  desc: A Windows 11 style Git client for KDE Plasma. Every repository is a tab.
+  based: Its Git features follow OpenGit (github.com/mhung59/opengit).
+  license: GPL-3.0-or-later. Built with egui and w11ui.
+welcome:
+  subtitle: Open a repository, or clone one, to start.
+  open: Open repository…
+  clone: Clone repository…
+  init: Create a new repository…
+  recent: Recent repositories
+  open_here: Open
+  forget: Remove from this list
+menu:
+  file: _File
+  git: _Git
+  view: _View
+  help: _Help
+  new_tab: New tab
+  new_window: New window
+  open_repo: Open repository…
+  clone_repo: Clone repository…
+  init_repo: New repository…
+  recent: Recent
+  close_tab: Close tab
+  quit: Quit
+  commit: Commit…
+  about: About WGit
+  checkout: Checkout
+  checkout_revision: Checkout this revision
+  new_branch_from: "New branch from %{name}…"
+  new_branch_here: New branch here…
+  new_tag_here: New tag here…
+  merge_into: "Merge %{name} into %{into}"
+  rebase_onto: "Rebase %{name} onto %{onto}"
+  rename: Rename…
+  copy_name: Copy name
+  copy_hash: Copy commit hash
+  copy_path: Copy path
+  delete: Delete…
+  delete_remote: Delete remote branch…
+  delete_tag: Delete tag…
+  cherry_pick: Cherry-pick
+  revert: Revert commit…
+  reset_to: "Reset %{name} to here"
+  stage: Stage
+  unstage: Unstage
+  discard: Discard changes…
+  delete_file: Delete file…
+  open: Open
+  show_in_folder: Show in folder
+  ignore: Add to .gitignore
+  accept_ours: Accept ours
+  accept_theirs: Accept theirs
+  mark_resolved: Mark as resolved
+bar:
+  branch_tip: Branches
+  fetch: Fetch
+  fetch_tip: Fetch from all remotes
+  pull: Pull
+  pull_tip: Update the current branch from its upstream
+  pull_merge: Pull (merge)
+  pull_rebase: Pull (rebase)
+  push: Push
+  push_tip: Push the current branch
+  push_force: Force push (with lease)…
+  push_tags: Push tags
+  stash: Stash
+  stash_tip: Put the changes aside
+  refresh: Refresh (F5)
+  terminal: Open a terminal here (Ctrl+Alt+T)
+branch:
+  new: New branch…
+  remote: Remote branches
+  detached: detached
+banner:
+  in_progress: "A %{op} is in progress."
+  conflicts: "%{op}: %{n} file(s) have conflicts. Resolve them, then continue."
+  continue: Continue
+  abort: Abort
+  skip: Skip
+  dismiss: Dismiss
+  console: Console
+view:
+  changes: Changes
+  history: History
+  stashes: Stashes
+  console: Console
+side:
+  branches: BRANCHES
+  remote: REMOTE BRANCHES
+  tags: TAGS
+  current: "%{name} (current branch)"
+  tracks: "Tracks %{name}"
+changes:
+  conflicts: CONFLICTS
+  staged: STAGED
+  changes: CHANGES
+  stage_all: Stage all
+  unstage_all: Unstage all
+  discard_all: Discard all changes…
+  clean: Nothing to commit, the working tree is clean.
+  pick: Select a file to see its changes.
+  loading: Loading…
+  staged_tag: staged
+  unstaged_tag: not staged
+commit:
+  hint: Commit message
+  hint_amend: Message of the amended commit
+  amend: Amend
+  signoff: Sign-off
+  hooks: Run hooks
+  hooks_tip: Run the pre-commit and commit-msg hooks (off = --no-verify)
+  commit_n: "Commit %{n} staged"
+  commit_all: Commit all
+  amend_button: Amend commit
+  and_push: Commit and push
+  as: "As %{who}"
+hunk:
+  stage: Stage hunk
+  unstage: Unstage hunk
+  discard: Discard hunk
+diff:
+  empty: No differences.
+  binary: Binary file.
+log:
+  filter: Filter (message, author, hash)
+  all_branches: All branches
+  current: "Current branch (%{name})"
+  count: "%{n} commits"
+  empty: No commits yet.
+  pick: Select a commit.
+  authored: "Authored %{when}"
+  committed: "Committed by %{who}, %{when}"
+  merge: "Merge of %{parents}"
+  files: "%{n} changed files"
+stash:
+  new: Stash changes…
+  none: No stashes.
+  pick: Select a stash.
+  apply: Apply
+  pop: Pop
+  drop: Drop…
+  branch: New branch from stash…
+console:
+  title: Git commands run by WGit
+  clear: Clear
+  empty: Nothing run yet.
+dialog:
+  ok: OK
+  cancel: Cancel
+  create: Create
+  rename: Rename
+  browse: Browse…
+  open_title: Open a Git repository
+  init_title: Folder for the new repository
+  new_branch: New branch
+  new_branch_head: "Name of the new branch (from the current commit):"
+  new_branch_from: "Name of the new branch (from %{name}):"
+  checkout: Check out the new branch
+  rename_branch: Rename branch
+  rename_text: "New name for %{name}:"
+  delete_branch: Delete branch
+  delete_branch_text: "Delete the branch %{name}?"
+  force_delete: Delete even if it is not merged
+  new_tag: New tag
+  new_tag_text: "Name of the tag at %{hash}:"
+  tag_message: Message (optional; makes an annotated tag)
+  stash: Stash changes
+  stash_text: "Message for the stash (optional):"
+  include_untracked: Include untracked files
+  stash_button: Stash
+  stash_branch_text: "Branch to create from stash@{%{n}}:"
+  clone: Clone a repository
+  clone_url: Repository URL
+  clone_dir: Parent folder
+  clone_into: "Clones into %{path}"
+  clone_button: Clone
+  cloning: Cloning…
+confirm:
+  delete: Delete
+  discard: Discard
+  discard_title: Discard changes
+  discard_text: "Discard the changes in %{what}? This cannot be undone."
+  discard_hunk_text: Discard this hunk? This cannot be undone.
+  n_files: "%{n} files"
+  reset: Reset
+  reset_title: Hard reset
+  reset_hard_text: "Reset the current branch to %{to} and throw away all uncommitted changes? This cannot be undone."
+  force: Force push
+  force_title: Force push
+  force_text: Overwrite the remote branch with the current branch (--force-with-lease)? Commits on the remote that are not here are lost.
+  delete_remote_title: Delete remote branch
+  delete_remote_text: "Delete %{name} on the remote?"
+  delete_tag_title: Delete tag
+  delete_tag_text: "Delete the tag %{name}?"
+  drop_title: Drop stash
+  drop_text: "Drop stash@{%{n}}? This cannot be undone."
+  revert: Revert
+  revert_title: Revert commit
+  revert_text: "Make a new commit that undoes %{hash}?"
+reset:
+  soft: Soft (keep changes staged)
+  mixed: Mixed (keep changes, unstaged)
+  hard: Hard (throw away changes)…
+op:
+  fetch: Fetch
+  pull: Pull
+  push: Push
+  commit: Commit
+  commit_push: Commit and push
+  stage: Stage
+  unstage: Unstage
+  discard: Discard
+  resolve: Resolve conflict
+  ignore: Add to .gitignore
+  continue: Continue
+  abort: Abort
+  skip: Skip
+  checkout: "Checkout %{name}"
+  new_branch: "New branch %{name}"
+  rename_branch: "Rename to %{name}"
+  delete_branch: "Delete %{name}"
+  merge: "Merge %{name}"
+  rebase: "Rebase onto %{name}"
+  cherry_pick: "Cherry-pick %{hash}"
+  revert: "Revert %{hash}"
+  reset: "Reset to %{hash}"
+  tag: "Tag %{name}"
+  delete_tag: "Delete tag %{name}"
+  stash: Stash
+  stash_apply: Apply stash
+  stash_pop: Pop stash
+  stash_drop: Drop stash
+notice:
+  done: "%{what}: done"
+error:
+  title: WGit
+  not_repo: "%{path} is not in a Git repository."
+  not_repo_init: "%{path} is not in a Git repository. To make it one, use File › New repository…"
+  no_remote: This repository has no remote to push to.

@@ -1,0 +1,248 @@
+app:
+  name: WGit
+  title: "%{name} - WGit"
+tab:
+  start: Bắt đầu
+  on_branch: "Đang ở nhánh %{name}"
+about:
+  title: Giới thiệu WGit
+  version: "Phiên bản %{v}"
+  desc: Trình quản lý Git kiểu Windows 11 cho KDE Plasma. Mỗi repository là một tab.
+  based: Các tính năng Git theo OpenGit (github.com/mhung59/opengit).
+  license: GPL-3.0-or-later. Viết bằng egui và w11ui.
+welcome:
+  subtitle: Mở hoặc clone một repository để bắt đầu.
+  open: Mở repository…
+  clone: Clone repository…
+  init: Tạo repository mới…
+  recent: Repository gần đây
+  open_here: Mở
+  forget: Xoá khỏi danh sách này
+menu:
+  file: _Tệp
+  git: _Git
+  view: _Xem
+  help: Trợ _giúp
+  new_tab: Tab mới
+  new_window: Cửa sổ mới
+  open_repo: Mở repository…
+  clone_repo: Clone repository…
+  init_repo: Repository mới…
+  recent: Gần đây
+  close_tab: Đóng tab
+  quit: Thoát
+  commit: Commit…
+  about: Giới thiệu WGit
+  checkout: Checkout
+  checkout_revision: Checkout bản này
+  new_branch_from: "Nhánh mới từ %{name}…"
+  new_branch_here: Tạo nhánh tại đây…
+  new_tag_here: Tạo tag tại đây…
+  merge_into: "Merge %{name} vào %{into}"
+  rebase_onto: "Rebase %{name} lên %{onto}"
+  rename: Đổi tên…
+  copy_name: Sao chép tên
+  copy_hash: Sao chép mã commit
+  copy_path: Sao chép đường dẫn
+  delete: Xoá…
+  delete_remote: Xoá nhánh trên remote…
+  delete_tag: Xoá tag…
+  cherry_pick: Cherry-pick
+  revert: Revert commit…
+  reset_to: "Reset %{name} về đây"
+  stage: Stage
+  unstage: Bỏ stage
+  discard: Huỷ thay đổi…
+  delete_file: Xoá tệp…
+  open: Mở
+  show_in_folder: Hiện trong thư mục
+  ignore: Thêm vào .gitignore
+  accept_ours: Lấy bản của mình (ours)
+  accept_theirs: Lấy bản của họ (theirs)
+  mark_resolved: Đánh dấu đã giải quyết
+bar:
+  branch_tip: Nhánh
+  fetch: Fetch
+  fetch_tip: Fetch từ mọi remote
+  pull: Pull
+  pull_tip: Cập nhật nhánh hiện tại từ upstream
+  pull_merge: Pull (merge)
+  pull_rebase: Pull (rebase)
+  push: Push
+  push_tip: Push nhánh hiện tại
+  push_force: Force push (with lease)…
+  push_tags: Push tag
+  stash: Stash
+  stash_tip: Cất tạm các thay đổi
+  refresh: Làm mới (F5)
+  terminal: Mở terminal tại đây (Ctrl+Alt+T)
+branch:
+  new: Nhánh mới…
+  remote: Nhánh trên remote
+  detached: detached
+banner:
+  in_progress: "Đang %{op} dở."
+  conflicts: "%{op}: %{n} tệp bị xung đột. Giải quyết xong rồi bấm Tiếp tục."
+  continue: Tiếp tục
+  abort: Huỷ bỏ
+  skip: Bỏ qua
+  dismiss: Đóng
+  console: Console
+view:
+  changes: Thay đổi
+  history: Lịch sử
+  stashes: Stash
+  console: Console
+side:
+  branches: NHÁNH
+  remote: NHÁNH TRÊN REMOTE
+  tags: TAG
+  current: "%{name} (nhánh hiện tại)"
+  tracks: "Theo dõi %{name}"
+changes:
+  conflicts: XUNG ĐỘT
+  staged: ĐÃ STAGE
+  changes: THAY ĐỔI
+  stage_all: Stage tất cả
+  unstage_all: Bỏ stage tất cả
+  discard_all: Huỷ mọi thay đổi…
+  clean: Không có gì để commit, thư mục làm việc sạch.
+  pick: Chọn một tệp để xem thay đổi.
+  loading: Đang tải…
+  staged_tag: đã stage
+  unstaged_tag: chưa stage
+commit:
+  hint: Nội dung commit
+  hint_amend: Nội dung của commit được sửa
+  amend: Sửa commit trước (amend)
+  signoff: Sign-off
+  hooks: Chạy hook
+  hooks_tip: Chạy hook pre-commit và commit-msg (tắt = --no-verify)
+  commit_n: "Commit %{n} tệp đã stage"
+  commit_all: Commit tất cả
+  amend_button: Sửa commit
+  and_push: Commit và push
+  as: "Với tên %{who}"
+hunk:
+  stage: Stage đoạn
+  unstage: Bỏ stage đoạn
+  discard: Huỷ đoạn
+diff:
+  empty: Không có khác biệt.
+  binary: Tệp nhị phân.
+log:
+  filter: Lọc (nội dung, tác giả, mã)
+  all_branches: Mọi nhánh
+  current: "Nhánh hiện tại (%{name})"
+  count: "%{n} commit"
+  empty: Chưa có commit nào.
+  pick: Chọn một commit.
+  authored: "Viết lúc %{when}"
+  committed: "Commit bởi %{who}, %{when}"
+  merge: "Merge của %{parents}"
+  files: "%{n} tệp thay đổi"
+stash:
+  new: Stash thay đổi…
+  none: Chưa có stash nào.
+  pick: Chọn một stash.
+  apply: Áp dụng
+  pop: Pop
+  drop: Xoá…
+  branch: Tạo nhánh từ stash…
+console:
+  title: Các lệnh git WGit đã chạy
+  clear: Xoá
+  empty: Chưa chạy lệnh nào.
+dialog:
+  ok: OK
+  cancel: Huỷ
+  create: Tạo
+  rename: Đổi tên
+  browse: Chọn…
+  open_title: Mở một repository Git
+  init_title: Thư mục cho repository mới
+  new_branch: Nhánh mới
+  new_branch_head: "Tên nhánh mới (từ commit hiện tại):"
+  new_branch_from: "Tên nhánh mới (từ %{name}):"
+  checkout: Checkout nhánh mới
+  rename_branch: Đổi tên nhánh
+  rename_text: "Tên mới cho %{name}:"
+  delete_branch: Xoá nhánh
+  delete_branch_text: "Xoá nhánh %{name}?"
+  force_delete: Xoá cả khi chưa được merge
+  new_tag: Tag mới
+  new_tag_text: "Tên tag tại %{hash}:"
+  tag_message: Nội dung (không bắt buộc; có thì là annotated tag)
+  stash: Stash thay đổi
+  stash_text: "Ghi chú cho stash (không bắt buộc):"
+  include_untracked: Gồm cả tệp chưa theo dõi
+  stash_button: Stash
+  stash_branch_text: "Nhánh tạo từ stash@{%{n}}:"
+  clone: Clone repository
+  clone_url: URL của repository
+  clone_dir: Thư mục cha
+  clone_into: "Clone vào %{path}"
+  clone_button: Clone
+  cloning: Đang clone…
+confirm:
+  delete: Xoá
+  discard: Huỷ thay đổi
+  discard_title: Huỷ thay đổi
+  discard_text: "Huỷ các thay đổi trong %{what}? Không thể hoàn tác."
+  discard_hunk_text: Huỷ đoạn thay đổi này? Không thể hoàn tác.
+  n_files: "%{n} tệp"
+  reset: Reset
+  reset_title: Hard reset
+  reset_hard_text: "Reset nhánh hiện tại về %{to} và bỏ mọi thay đổi chưa commit? Không thể hoàn tác."
+  force: Force push
+  force_title: Force push
+  force_text: Ghi đè nhánh trên remote bằng nhánh hiện tại (--force-with-lease)? Các commit chỉ có trên remote sẽ mất.
+  delete_remote_title: Xoá nhánh trên remote
+  delete_remote_text: "Xoá %{name} trên remote?"
+  delete_tag_title: Xoá tag
+  delete_tag_text: "Xoá tag %{name}?"
+  drop_title: Xoá stash
+  drop_text: "Xoá stash@{%{n}}? Không thể hoàn tác."
+  revert: Revert
+  revert_title: Revert commit
+  revert_text: "Tạo commit mới để đảo ngược %{hash}?"
+reset:
+  soft: Soft (giữ thay đổi, đã stage)
+  mixed: Mixed (giữ thay đổi, chưa stage)
+  hard: Hard (bỏ thay đổi)…
+op:
+  fetch: Fetch
+  pull: Pull
+  push: Push
+  commit: Commit
+  commit_push: Commit và push
+  stage: Stage
+  unstage: Bỏ stage
+  discard: Huỷ thay đổi
+  resolve: Giải quyết xung đột
+  ignore: Thêm vào .gitignore
+  continue: Tiếp tục
+  abort: Huỷ bỏ
+  skip: Bỏ qua
+  checkout: "Checkout %{name}"
+  new_branch: "Nhánh mới %{name}"
+  rename_branch: "Đổi tên thành %{name}"
+  delete_branch: "Xoá %{name}"
+  merge: "Merge %{name}"
+  rebase: "Rebase lên %{name}"
+  cherry_pick: "Cherry-pick %{hash}"
+  revert: "Revert %{hash}"
+  reset: "Reset về %{hash}"
+  tag: "Tag %{name}"
+  delete_tag: "Xoá tag %{name}"
+  stash: Stash
+  stash_apply: Áp dụng stash
+  stash_pop: Pop stash
+  stash_drop: Xoá stash
+notice:
+  done: "%{what}: xong"
+error:
+  title: WGit
+  not_repo: "%{path} không nằm trong repository Git nào."
+  not_repo_init: "%{path} không nằm trong repository Git nào. Muốn tạo repository ở đó, dùng Tệp › Repository mới…"
+  no_remote: Repository này chưa có remote để push.

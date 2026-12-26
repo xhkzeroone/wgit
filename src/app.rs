@@ -1,0 +1,1606 @@
+//! One WGit window: a tab per repository in the title bar, menus, dialogs.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use egui::{Color32, Key, Modifiers, RichText, Ui, vec2};
+use w11ui::dnd::{Dnd, DndEvent};
+use w11ui::icons::Icon;
+use w11ui::tabdrag::{Outcome, TabDrag};
+use w11ui::tabs::{TabEvent, TabIcon};
+use w11ui::textinput::TextInput;
+use w11ui::{GlobalMenu, MenuItem};
+
+use crate::git;
+use crate::ops::{self, GitAct};
+use crate::repo::{RepoTab, View};
+use crate::session::{self, WindowTabs};
+use crate::views::{self, UiAct};
+
+const TAB_MIME: &str = "application/x-wgit-tab";
+
+enum Kind {
+    Welcome,
+    Repo(Box<RepoTab>),
+}
+
+struct Tab {
+    id: String,
+    kind: Kind,
+}
+
+impl Tab {
+    fn path(&self) -> Option<&Path> {
+        match &self.kind {
+            Kind::Repo(r) => Some(r.path()),
+            Kind::Welcome => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Act {
+    NewTab,
+    NewWindow,
+    Open,
+    Clone,
+    Init,
+    OpenPath(PathBuf),
+    CloseTab(usize),
+    CloseActive,
+    NextTab(i32),
+    Quit,
+    About,
+    Refresh,
+    View(View),
+    FocusCommit,
+    Terminal,
+    Ui(UiAct),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Pick {
+    Open,
+    Init,
+    CloneDir,
+}
+
+#[derive(Clone, Debug)]
+enum PromptKind {
+    NewBranch { from: Option<String> },
+    RenameBranch(String),
+    DeleteBranch(String),
+    NewTag { at: String },
+    Stash,
+    StashBranch(usize),
+}
+
+struct Prompt {
+    tab: String,
+    kind: PromptKind,
+    title: String,
+    text: String,
+    value: Option<String>,
+    value2: Option<(String, String)>,
+    check: Option<(String, bool)>,
+    yes: String,
+    focus: bool,
+}
+
+struct CloneDlg {
+    url: String,
+    parent: String,
+    running: Option<Receiver<Result<PathBuf, String>>>,
+    error: Option<String>,
+}
+
+enum Dialog {
+    Prompt(Prompt),
+    Confirm {
+        tab: String,
+        title: String,
+        text: String,
+        yes: String,
+        act: GitAct,
+    },
+    Clone(CloneDlg),
+    Message {
+        title: String,
+        text: String,
+    },
+}
+
+pub struct App {
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u64,
+    dnd: Option<Dnd>,
+    tabdrag: TabDrag,
+    ti: Option<TextInput>,
+    menu: Option<GlobalMenu<Act>>,
+    pending: Vec<Act>,
+    dialog: Option<Dialog>,
+    about: bool,
+    picker: Option<(Receiver<Option<PathBuf>>, Pick)>,
+    saved: Option<WindowTabs>,
+    recent: Vec<String>,
+    first_frame: bool,
+    was_focused: bool,
+    last_title: String,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>, restore: bool) -> Self {
+        let ctx = &cc.egui_ctx;
+        w11ui::style::install(ctx, &w11ui::style::Options::default());
+        let mut app = App {
+            tabs: vec![],
+            active: 0,
+            next_id: 1,
+            dnd: None,
+            tabdrag: TabDrag::new(TAB_MIME),
+            ti: None,
+            menu: match GlobalMenu::start(ctx) {
+                Ok(m) => Some(m),
+                Err(_) => None,
+            },
+            pending: vec![],
+            dialog: None,
+            about: false,
+            picker: None,
+            saved: None,
+            recent: session::recent(),
+            first_frame: true,
+            was_focused: true,
+            last_title: String::new(),
+        };
+        let mut active = 0;
+        let mut list = paths;
+        if list.is_empty() && restore {
+            let prev = session::take_previous();
+            active = prev.active;
+            list = prev.tabs.into_iter().map(PathBuf::from).collect();
+        }
+        for p in list {
+            app.open_path(ctx, &p, false);
+        }
+        if app.tabs.is_empty() {
+            app.new_welcome(usize::MAX);
+        }
+        app.active = active.min(app.tabs.len() - 1);
+        app
+    }
+
+    fn new_id(&mut self) -> String {
+        self.next_id += 1;
+        format!("t{}", self.next_id)
+    }
+
+    fn new_welcome(&mut self, at: usize) {
+        let id = self.new_id();
+        let at = at.min(self.tabs.len());
+        self.tabs.insert(
+            at,
+            Tab {
+                id,
+                kind: Kind::Welcome,
+            },
+        );
+        self.active = at;
+    }
+
+    fn active_repo(&mut self) -> Option<&mut RepoTab> {
+        match self.tabs.get_mut(self.active).map(|t| &mut t.kind) {
+            Some(Kind::Repo(r)) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn repo_by_id(&mut self, id: &str) -> Option<&mut RepoTab> {
+        self.tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .and_then(|t| match &mut t.kind {
+                Kind::Repo(r) => Some(r.as_mut()),
+                Kind::Welcome => None,
+            })
+    }
+
+    /// Open the repository containing `path`: switch to it if it is open already; replace the
+    /// current tab if it is the start page (`here`), otherwise add a tab.
+    fn open_path(&mut self, ctx: &egui::Context, path: &Path, here: bool) -> bool {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let Some(root) = git::toplevel(&path) else {
+            if here || !self.tabs.is_empty() {
+                self.dialog = Some(Dialog::Message {
+                    title: tr!("error.title"),
+                    text: tr!("error.not_repo", path = path.display()),
+                });
+            }
+            session::remove_recent(&path.to_string_lossy());
+            self.recent = session::recent();
+            return false;
+        };
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.path() == Some(root.as_path()))
+        {
+            self.active = i;
+            return true;
+        }
+        let id = self.new_id();
+        match RepoTab::open(ctx, id.clone(), root.clone()) {
+            Ok(r) => {
+                let tab = Tab {
+                    id,
+                    kind: Kind::Repo(Box::new(r)),
+                };
+                let replace = here
+                    && matches!(
+                        self.tabs.get(self.active).map(|t| &t.kind),
+                        Some(Kind::Welcome)
+                    );
+                if replace {
+                    self.tabs[self.active] = tab;
+                } else {
+                    let at = (self.active + 1).min(self.tabs.len());
+                    self.tabs.insert(at, tab);
+                    self.active = at;
+                }
+                session::add_recent(&root.to_string_lossy());
+                self.recent = session::recent();
+                true
+            }
+            Err(e) => {
+                self.dialog = Some(Dialog::Message {
+                    title: tr!("error.title"),
+                    text: e,
+                });
+                false
+            }
+        }
+    }
+
+    fn close_tab(&mut self, ctx: &egui::Context, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            self.save_session();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+    }
+
+    fn save_session(&mut self) {
+        let w = WindowTabs {
+            tabs: self
+                .tabs
+                .iter()
+                .filter_map(|t| t.path())
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            active: self.active,
+        };
+        if self.saved.as_ref() != Some(&w) {
+            session::save_window(&w);
+            self.saved = Some(w);
+        }
+    }
+
+    fn pick_folder(&mut self, title: &str, pick: Pick) {
+        let (tx, rx) = channel();
+        let title = title.to_owned();
+        let start = self
+            .active_repo()
+            .map(|r| r.path().to_path_buf())
+            .unwrap_or_else(home);
+        std::thread::spawn(move || {
+            let out = std::process::Command::new("kdialog")
+                .arg("--title")
+                .arg(&title)
+                .arg("--getexistingdirectory")
+                .arg(&start)
+                .output();
+            let p = out
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+                .filter(|p| !p.as_os_str().is_empty());
+            let _ = tx.send(p);
+        });
+        self.picker = Some((rx, pick));
+    }
+
+    fn poll_picker(&mut self, ctx: &egui::Context) {
+        let Some((rx, pick)) = &self.picker else {
+            return;
+        };
+        let pick = *pick;
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            Err(_) => None,
+        };
+        self.picker = None;
+        let Some(p) = r else { return };
+        match pick {
+            Pick::Open => {
+                if git::toplevel(&p).is_none() {
+                    self.dialog = Some(Dialog::Message {
+                        title: tr!("error.title"),
+                        text: tr!("error.not_repo_init", path = p.display()),
+                    });
+                } else {
+                    self.open_path(ctx, &p, true);
+                }
+            }
+            Pick::Init => match git::git(&p, &["init"]) {
+                Ok(_) => {
+                    self.open_path(ctx, &p, true);
+                }
+                Err(e) => {
+                    self.dialog = Some(Dialog::Message {
+                        title: tr!("error.title"),
+                        text: e,
+                    })
+                }
+            },
+            Pick::CloneDir => {
+                if let Some(Dialog::Clone(c)) = &mut self.dialog {
+                    c.parent = p.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+
+    // ---- actions ----------------------------------------------------------------------------
+
+    fn run(&mut self, ctx: &egui::Context, a: Act) {
+        match a {
+            Act::NewTab => self.new_welcome(self.active + 1),
+            Act::NewWindow => {
+                spawn_window(&["--new-window"]);
+            }
+            Act::Open => self.pick_folder(&tr!("dialog.open_title"), Pick::Open),
+            Act::Init => self.pick_folder(&tr!("dialog.init_title"), Pick::Init),
+            Act::Clone => {
+                let parent = [home().join("code"), home().join("Projects"), home()]
+                    .into_iter()
+                    .find(|p| p.is_dir())
+                    .unwrap_or_else(home);
+                self.dialog = Some(Dialog::Clone(CloneDlg {
+                    url: String::new(),
+                    parent: parent.to_string_lossy().into_owned(),
+                    running: None,
+                    error: None,
+                }));
+            }
+            Act::OpenPath(p) => {
+                self.open_path(ctx, &p, true);
+            }
+            Act::CloseTab(i) => self.close_tab(ctx, i),
+            Act::CloseActive => self.close_tab(ctx, self.active),
+            Act::NextTab(d) => {
+                let n = self.tabs.len() as i32;
+                self.active = (self.active as i32 + d).rem_euclid(n) as usize;
+            }
+            Act::Quit => {
+                self.save_session();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Act::About => self.about = true,
+            Act::Refresh => {
+                if let Some(r) = self.active_repo() {
+                    r.refresh();
+                }
+            }
+            Act::View(v) => {
+                if let Some(r) = self.active_repo() {
+                    views::set_view(r, v);
+                }
+            }
+            Act::FocusCommit => {
+                if let Some(r) = self.active_repo() {
+                    views::set_view(r, View::Changes);
+                    ctx.memory_mut(|m| m.request_focus(views::message_id()));
+                }
+            }
+            Act::Terminal => {
+                if let Some(r) = self.active_repo() {
+                    open_terminal(&r.root.clone());
+                }
+            }
+            Act::Ui(u) => self.ui_act(ctx, u),
+        }
+    }
+
+    fn ui_act(&mut self, ctx: &egui::Context, u: UiAct) {
+        let Some(tab) = self.tabs.get(self.active).map(|t| t.id.clone()) else {
+            return;
+        };
+        let prompt = |kind: PromptKind,
+                      title: String,
+                      text: String,
+                      value: Option<String>,
+                      check: Option<(String, bool)>,
+                      yes: String| {
+            Some(Dialog::Prompt(Prompt {
+                tab: tab.clone(),
+                kind,
+                title,
+                text,
+                value,
+                value2: None,
+                check,
+                yes,
+                focus: true,
+            }))
+        };
+        match u {
+            UiAct::Git(act) => {
+                if let Some((title, text, yes)) = act.confirm() {
+                    self.dialog = Some(Dialog::Confirm {
+                        tab,
+                        title,
+                        text,
+                        yes,
+                        act,
+                    });
+                } else if let Some(r) = self.active_repo() {
+                    ops::run(r, act);
+                }
+            }
+            UiAct::NewBranch { from } => {
+                let text = match &from {
+                    Some(f) => tr!("dialog.new_branch_from", name = ops::short(f)),
+                    None => tr!("dialog.new_branch_head"),
+                };
+                self.dialog = prompt(
+                    PromptKind::NewBranch { from },
+                    tr!("dialog.new_branch"),
+                    text,
+                    Some(String::new()),
+                    Some((tr!("dialog.checkout"), true)),
+                    tr!("dialog.create"),
+                );
+            }
+            UiAct::RenameBranch(b) => {
+                self.dialog = prompt(
+                    PromptKind::RenameBranch(b.clone()),
+                    tr!("dialog.rename_branch"),
+                    tr!("dialog.rename_text", name = b),
+                    Some(b),
+                    None,
+                    tr!("dialog.rename"),
+                );
+            }
+            UiAct::DeleteBranch(b) => {
+                self.dialog = prompt(
+                    PromptKind::DeleteBranch(b.clone()),
+                    tr!("dialog.delete_branch"),
+                    tr!("dialog.delete_branch_text", name = b),
+                    None,
+                    Some((tr!("dialog.force_delete"), false)),
+                    tr!("confirm.delete"),
+                );
+            }
+            UiAct::NewTag { at } => {
+                let text = tr!("dialog.new_tag_text", hash = ops::short(&at));
+                let mut p = Prompt {
+                    tab,
+                    kind: PromptKind::NewTag { at },
+                    title: tr!("dialog.new_tag"),
+                    text,
+                    value: Some(String::new()),
+                    value2: Some((tr!("dialog.tag_message"), String::new())),
+                    check: None,
+                    yes: tr!("dialog.create"),
+                    focus: true,
+                };
+                p.focus = true;
+                self.dialog = Some(Dialog::Prompt(p));
+            }
+            UiAct::Stash => {
+                self.dialog = prompt(
+                    PromptKind::Stash,
+                    tr!("dialog.stash"),
+                    tr!("dialog.stash_text"),
+                    Some(String::new()),
+                    Some((tr!("dialog.include_untracked"), true)),
+                    tr!("dialog.stash_button"),
+                );
+            }
+            UiAct::StashBranch(i) => {
+                self.dialog = prompt(
+                    PromptKind::StashBranch(i),
+                    tr!("dialog.new_branch"),
+                    tr!("dialog.stash_branch_text", n = i),
+                    Some(String::new()),
+                    None,
+                    tr!("dialog.create"),
+                );
+            }
+            UiAct::Open(p) => open_external(&p),
+            UiAct::ShowInFolder(p) => show_in_folder(&p),
+            UiAct::Terminal(p) => open_terminal(&p),
+            UiAct::Copy(s) => ctx.copy_text(s),
+        }
+    }
+
+    fn finish_prompt(&mut self, p: Prompt) {
+        let v = p.value.clone().unwrap_or_default().trim().to_owned();
+        let check = p.check.as_ref().is_some_and(|c| c.1);
+        let act = match p.kind {
+            PromptKind::NewBranch { from } => GitAct::CreateBranch {
+                name: v,
+                from,
+                checkout: check,
+            },
+            PromptKind::RenameBranch(from) => GitAct::RenameBranch { from, to: v },
+            PromptKind::DeleteBranch(name) => GitAct::DeleteBranch { name, force: check },
+            PromptKind::NewTag { at } => GitAct::Tag {
+                name: v,
+                at,
+                message: p.value2.map(|x| x.1).unwrap_or_default(),
+            },
+            PromptKind::Stash => GitAct::StashPush {
+                message: v,
+                untracked: check,
+            },
+            PromptKind::StashBranch(index) => GitAct::StashBranch { index, name: v },
+        };
+        if let Some(r) = self.repo_by_id(&p.tab) {
+            ops::run(r, act);
+        }
+    }
+
+    // ---- tabs between windows ---------------------------------------------------------------
+
+    fn tab_outcome(&mut self, ctx: &egui::Context, o: Outcome) {
+        match o {
+            Outcome::Received { at, payload } => {
+                let before = self.tabs.len();
+                if payload.is_empty() {
+                    self.new_welcome(at);
+                } else {
+                    let keep = self.active;
+                    self.active = at.min(self.tabs.len()).saturating_sub(1);
+                    if !self.open_path(ctx, Path::new(&payload), false) {
+                        self.active = keep;
+                    }
+                    // `open_path` inserts after the active tab: put it where it was dropped
+                    if self.tabs.len() > before {
+                        let i = self.active;
+                        let to = at.min(self.tabs.len() - 1);
+                        let t = self.tabs.remove(i);
+                        self.tabs.insert(to, t);
+                        self.active = to;
+                    }
+                }
+            }
+            Outcome::Reorder { id, to } => {
+                if let Some(from) = self.tabs.iter().position(|t| t.id == id) {
+                    let to = w11ui::tabdrag::reorder_target(from, to, self.tabs.len());
+                    let t = self.tabs.remove(from);
+                    self.tabs.insert(to.min(self.tabs.len()), t);
+                    self.active = to.min(self.tabs.len() - 1);
+                }
+            }
+            Outcome::Gone { id } => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.close_tab(ctx, i);
+                }
+            }
+            Outcome::Detach { id, .. } => {
+                let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                if self.tabs.len() < 2 {
+                    return;
+                }
+                let path = self.tabs[i]
+                    .path()
+                    .map(|p| p.to_string_lossy().into_owned());
+                let ok = match &path {
+                    Some(p) => spawn_window(&["--new-window", p]),
+                    None => spawn_window(&["--new-window"]),
+                };
+                if ok {
+                    self.close_tab(ctx, i);
+                }
+            }
+        }
+    }
+
+    fn handle_dnd(&mut self, ctx: &egui::Context) {
+        let events = match &mut self.dnd {
+            Some(d) => {
+                self.tabdrag.accept(ctx, d);
+                d.poll()
+            }
+            None => vec![],
+        };
+        let mut dropped: Vec<PathBuf> = vec![];
+        for ev in events {
+            match self.tabdrag.event(ctx, ev) {
+                Ok(Some(o)) => self.tab_outcome(ctx, o),
+                Ok(None) => {}
+                Err(DndEvent::Drop { paths, .. }) => dropped.extend(paths),
+                Err(_) => {}
+            }
+        }
+        let tabs = &self.tabs;
+        let out = self.tabdrag.tick(ctx, self.dnd.as_mut(), |id| {
+            tabs.iter().find(|t| t.id == id).map(|t| {
+                t.path()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+        });
+        if let Some(o) = out {
+            self.tab_outcome(ctx, o);
+        }
+        // folders dropped on the window: open them as repositories
+        dropped.extend(ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect::<Vec<_>>()
+        }));
+        for p in dropped {
+            if p.is_dir() {
+                self.open_path(ctx, &p, false);
+            }
+        }
+    }
+
+    // ---- title bar, menus -------------------------------------------------------------------
+
+    fn title_bar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let info: Vec<(String, String, bool)> = self
+            .tabs
+            .iter()
+            .map(|t| match &t.kind {
+                Kind::Welcome => (tr!("tab.start"), tr!("tab.start"), false),
+                Kind::Repo(r) => {
+                    let branch = r.branch_label();
+                    let tip = format!(
+                        "{}\n{}",
+                        r.root.display(),
+                        if branch.is_empty() {
+                            String::new()
+                        } else {
+                            tr!("tab.on_branch", name = branch)
+                        }
+                    );
+                    (r.name.clone(), tip, r.change_count() > 0)
+                }
+            })
+            .collect();
+        let strip = w11ui::chrome::title_bar(ui, "titlebar", |ui| {
+            let tabs: Vec<w11ui::tabs::Tab<'_>> = info
+                .iter()
+                .zip(&self.tabs)
+                .map(|((title, tip, modified), t)| w11ui::tabs::Tab {
+                    title,
+                    tooltip: Some(tip),
+                    icon: match t.kind {
+                        Kind::Welcome => TabIcon::Line(Icon::Home, None),
+                        Kind::Repo(_) => TabIcon::Folder,
+                    },
+                    modified: *modified,
+                })
+                .collect();
+            w11ui::tabs::tab_strip_ex(ui, &tabs, self.active, 80.0, self.tabdrag.drop_x())
+        });
+        self.tabdrag.after_strip(&ctx, &strip, self.dnd.is_some());
+        for ev in strip.events {
+            match ev {
+                TabEvent::Select(i) => {
+                    if i != self.active {
+                        self.active = i.min(self.tabs.len().saturating_sub(1));
+                        if let Some(r) = self.active_repo() {
+                            r.refresh();
+                        }
+                    }
+                }
+                TabEvent::Close(i) => self.pending.push(Act::CloseTab(i)),
+                TabEvent::New => self.pending.push(Act::NewTab),
+                TabEvent::Move(from, to) => {
+                    if from < self.tabs.len() && to < self.tabs.len() {
+                        let t = self.tabs.remove(from);
+                        self.tabs.insert(to, t);
+                        self.active = to;
+                    }
+                }
+                TabEvent::DragOut(i) => {
+                    if let Some(id) = self.tabs.get(i).map(|t| t.id.clone()) {
+                        if let Some(o) = self.tabdrag.begin(&ctx, self.dnd.as_ref(), id) {
+                            self.tab_outcome(&ctx, o);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn global_menu(&self) -> Vec<MenuItem<Act>> {
+        let it = |label: String, a: Act, keys: &[&str], icon: &str| {
+            let mut m = MenuItem::action(label, a);
+            if !keys.is_empty() {
+                m = m.shortcut(keys);
+            }
+            if !icon.is_empty() {
+                m = m.icon(icon);
+            }
+            m
+        };
+        let repo = matches!(
+            self.tabs.get(self.active).map(|t| &t.kind),
+            Some(Kind::Repo(_))
+        );
+        let view = match self.tabs.get(self.active).map(|t| &t.kind) {
+            Some(Kind::Repo(r)) => Some(r.view),
+            _ => None,
+        };
+        let recent: Vec<MenuItem<Act>> = self
+            .recent
+            .iter()
+            .map(|p| MenuItem::action(p.replace('_', "__"), Act::OpenPath(PathBuf::from(p))))
+            .collect();
+        let git = |a: GitAct| Act::Ui(UiAct::Git(a));
+        let mut file = vec![
+            it(
+                tr!("menu.new_tab"),
+                Act::NewTab,
+                &["Control", "t"],
+                "tab-new",
+            ),
+            it(
+                tr!("menu.new_window"),
+                Act::NewWindow,
+                &["Control", "n"],
+                "window-new",
+            ),
+            MenuItem::separator(),
+            it(
+                tr!("menu.open_repo"),
+                Act::Open,
+                &["Control", "o"],
+                "document-open-folder",
+            ),
+            it(tr!("menu.clone_repo"), Act::Clone, &[], "vcs-pull"),
+            it(tr!("menu.init_repo"), Act::Init, &[], "folder-new"),
+        ];
+        if !recent.is_empty() {
+            file.push(MenuItem::submenu(tr!("menu.recent"), recent));
+        }
+        file.extend([
+            MenuItem::separator(),
+            it(
+                tr!("menu.close_tab"),
+                Act::CloseActive,
+                &["Control", "w"],
+                "tab-close",
+            ),
+            it(
+                tr!("menu.quit"),
+                Act::Quit,
+                &["Control", "q"],
+                "application-exit",
+            ),
+        ]);
+        let gitmenu = vec![
+            it(
+                tr!("menu.commit"),
+                Act::FocusCommit,
+                &["Control", "k"],
+                "vcs-commit",
+            )
+            .enabled(repo),
+            MenuItem::separator(),
+            it(tr!("bar.fetch"), git(GitAct::Fetch), &[], "vcs-pull").enabled(repo),
+            it(
+                tr!("bar.pull_merge"),
+                git(GitAct::Pull { rebase: false }),
+                &[],
+                "vcs-pull",
+            )
+            .enabled(repo),
+            it(
+                tr!("bar.pull_rebase"),
+                git(GitAct::Pull { rebase: true }),
+                &[],
+                "",
+            )
+            .enabled(repo),
+            it(
+                tr!("bar.push"),
+                git(GitAct::Push { force: false }),
+                &["Control", "Shift", "k"],
+                "vcs-push",
+            )
+            .enabled(repo),
+            it(
+                tr!("bar.push_force"),
+                git(GitAct::Push { force: true }),
+                &[],
+                "",
+            )
+            .enabled(repo),
+            MenuItem::separator(),
+            it(
+                tr!("branch.new"),
+                Act::Ui(UiAct::NewBranch { from: None }),
+                &[],
+                "vcs-branch",
+            )
+            .enabled(repo),
+            it(tr!("bar.stash"), Act::Ui(UiAct::Stash), &[], "").enabled(repo),
+            MenuItem::separator(),
+            it(tr!("bar.refresh"), Act::Refresh, &["F5"], "view-refresh").enabled(repo),
+            it(
+                tr!("bar.terminal"),
+                Act::Terminal,
+                &["Control", "Alt", "t"],
+                "utilities-terminal",
+            )
+            .enabled(repo),
+        ];
+        let v = |label: String, x: View, key: &str| {
+            it(label, Act::View(x), &["Alt", key], "")
+                .enabled(repo)
+                .radio(view == Some(x))
+        };
+        let viewmenu = vec![
+            v(tr!("view.changes"), View::Changes, "1"),
+            v(tr!("view.history"), View::History, "2"),
+            v(tr!("view.stashes"), View::Stashes, "3"),
+            v(tr!("view.console"), View::Console, "4"),
+        ];
+        vec![
+            MenuItem::submenu(tr!("menu.file"), file),
+            MenuItem::submenu(tr!("menu.git"), gitmenu),
+            MenuItem::submenu(tr!("menu.view"), viewmenu),
+            MenuItem::submenu(
+                tr!("menu.help"),
+                vec![it(tr!("menu.about"), Act::About, &[], "help-about")],
+            ),
+        ]
+    }
+
+    fn menu_bar(&mut self, ui: &mut Ui, items: &[MenuItem<Act>]) {
+        let mut out = vec![];
+        egui::Panel::top("menubar")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin {
+                        left: 6,
+                        right: 6,
+                        top: 2,
+                        bottom: 2,
+                    }),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    for m in items {
+                        ui.menu_button(m.label.replace('_', ""), |ui| {
+                            w11ui::ctxmenu::begin(ui);
+                            menu_entries(ui, &m.children, &mut out);
+                        });
+                    }
+                });
+            });
+        self.pending.extend(out);
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let repo = matches!(
+            self.tabs.get(self.active).map(|t| &t.kind),
+            Some(Kind::Repo(_))
+        );
+        let mut acts = vec![];
+        ctx.input_mut(|i| {
+            let c = Modifiers::COMMAND;
+            let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+            let mut k = |m: Modifiers, key: Key, a: Act| {
+                if i.consume_key(m, key) {
+                    acts.push(a);
+                }
+            };
+            k(c, Key::T, Act::NewTab);
+            k(c, Key::N, Act::NewWindow);
+            k(c, Key::O, Act::Open);
+            k(c, Key::W, Act::CloseActive);
+            k(c, Key::Q, Act::Quit);
+            k(cs, Key::Tab, Act::NextTab(-1));
+            k(c, Key::Tab, Act::NextTab(1));
+            k(c, Key::PageDown, Act::NextTab(1));
+            k(c, Key::PageUp, Act::NextTab(-1));
+            if repo {
+                k(Modifiers::NONE, Key::F5, Act::Refresh);
+                k(c, Key::K, Act::FocusCommit);
+                k(Modifiers::COMMAND | Modifiers::ALT, Key::T, Act::Terminal);
+                k(
+                    cs,
+                    Key::K,
+                    Act::Ui(UiAct::Git(GitAct::Push { force: false })),
+                );
+                k(Modifiers::ALT, Key::Num1, Act::View(View::Changes));
+                k(Modifiers::ALT, Key::Num2, Act::View(View::History));
+                k(Modifiers::ALT, Key::Num3, Act::View(View::Stashes));
+                k(Modifiers::ALT, Key::Num4, Act::View(View::Console));
+            }
+        });
+        self.pending.extend(acts);
+    }
+
+    // ---- start page ---------------------------------------------------------------------------
+
+    fn welcome(&mut self, ui: &mut Ui) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height().min(600.0) * 0.08 + 20.0);
+                            ui.add(
+                                egui::Image::new(egui::include_image!("../assets/wgit.svg"))
+                                    .fit_to_exact_size(vec2(72.0, 72.0)),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(tr!("app.name")).size(26.0).strong());
+                            ui.label(
+                                RichText::new(tr!("welcome.subtitle"))
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                            ui.add_space(22.0);
+                            let w = 360.0f32.min(ui.available_width() - 20.0);
+                            ui.allocate_ui(vec2(w, 0.0), |ui| {
+                                ui.with_layout(
+                                    egui::Layout::top_down_justified(egui::Align::Min),
+                                    |ui| {
+                                        for (icon, text, a) in [
+                                            (Icon::Open, tr!("welcome.open"), Act::Open),
+                                            (Icon::Downloads, tr!("welcome.clone"), Act::Clone),
+                                            (Icon::NewFolder, tr!("welcome.init"), Act::Init),
+                                        ] {
+                                            if w11ui::icons::text_button(ui, icon, &text, false)
+                                                .clicked()
+                                            {
+                                                self.pending.push(a);
+                                            }
+                                        }
+                                        if !self.recent.is_empty() {
+                                            ui.add_space(18.0);
+                                            ui.label(
+                                                RichText::new(tr!("welcome.recent"))
+                                                    .small()
+                                                    .strong()
+                                                    .color(ui.visuals().weak_text_color()),
+                                            );
+                                            ui.add_space(4.0);
+                                            for p in self.recent.clone() {
+                                                let path = PathBuf::from(&p);
+                                                let name = path
+                                                    .file_name()
+                                                    .map(|n| n.to_string_lossy().into_owned())
+                                                    .unwrap_or(p.clone());
+                                                let r = w11ui::icons::side_row_custom(
+                                                    ui,
+                                                    &format!("{name}    {}", tilde(&p)),
+                                                    false,
+                                                    0.0,
+                                                    false,
+                                                    |ui, r| w11ui::icons::folder(ui, r),
+                                                );
+                                                if r.clicked() {
+                                                    self.pending.push(Act::OpenPath(path.clone()));
+                                                }
+                                                r.context_menu(|ui| {
+                                                    w11ui::ctxmenu::begin(ui);
+                                                    if w11ui::ctxmenu::item(
+                                                        ui,
+                                                        Some(Icon::Open),
+                                                        &tr!("welcome.open_here"),
+                                                        "",
+                                                        true,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.pending
+                                                            .push(Act::OpenPath(path.clone()));
+                                                        ui.close();
+                                                    }
+                                                    if w11ui::ctxmenu::item(
+                                                        ui,
+                                                        Some(Icon::Close),
+                                                        &tr!("welcome.forget"),
+                                                        "",
+                                                        true,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        session::remove_recent(&p);
+                                                        ui.close();
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    });
+            });
+    }
+
+    // ---- dialogs -------------------------------------------------------------------------------
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if self.about {
+            let open = w11ui::chrome::dialog_window(
+                ctx,
+                "about",
+                &tr!("about.title"),
+                [440.0, 330.0],
+                |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::Image::new(egui::include_image!("../assets/wgit.svg"))
+                                .fit_to_exact_size(vec2(72.0, 72.0)),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(tr!("app.name")).size(20.0).strong());
+                        ui.label(tr!("about.version", v = env!("CARGO_PKG_VERSION")));
+                        ui.add_space(6.0);
+                        ui.label(tr!("about.desc"));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(tr!("about.based"))
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add_space(6.0);
+                        ui.hyperlink_to("github.com/xhkzeroone/wgit", env!("CARGO_PKG_REPOSITORY"));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(tr!("about.license"))
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                    });
+                },
+            );
+            if !open {
+                self.about = false;
+            }
+        }
+        let Some(d) = self.dialog.take() else { return };
+        match d {
+            Dialog::Message { title, text } => {
+                let mut ok = false;
+                let open =
+                    w11ui::chrome::dialog_window(ctx, "message", &title, [460.0, 180.0], |ui| {
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(&text).wrap());
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                            if ui.button(tr!("dialog.ok")).clicked()
+                                || ui.input(|i| i.key_pressed(Key::Enter))
+                            {
+                                ok = true;
+                            }
+                        });
+                    });
+                if open && !ok {
+                    self.dialog = Some(Dialog::Message { title, text });
+                }
+            }
+            Dialog::Confirm {
+                tab,
+                title,
+                text,
+                yes,
+                act,
+            } => {
+                let mut answer = None;
+                let open =
+                    w11ui::chrome::dialog_window(ctx, "confirm", &title, [460.0, 180.0], |ui| {
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(&text).wrap());
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button(tr!("dialog.cancel")).clicked() {
+                                            answer = Some(false);
+                                        }
+                                        let b = egui::Button::new(
+                                            RichText::new(&yes).color(Color32::WHITE),
+                                        )
+                                        .fill(Color32::from_rgb(0xC4, 0x2B, 0x1C));
+                                        if ui.add(b).clicked() {
+                                            answer = Some(true);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    });
+                match answer {
+                    Some(true) => {
+                        if let Some(r) = self.repo_by_id(&tab) {
+                            ops::run(r, act);
+                        }
+                    }
+                    Some(false) => {}
+                    None if open => {
+                        self.dialog = Some(Dialog::Confirm {
+                            tab,
+                            title,
+                            text,
+                            yes,
+                            act,
+                        })
+                    }
+                    None => {}
+                }
+            }
+            Dialog::Prompt(mut p) => {
+                let mut answer = None;
+                let h = 170.0
+                    + if p.value2.is_some() { 60.0 } else { 0.0 }
+                    + if p.check.is_some() { 26.0 } else { 0.0 };
+                let title = p.title.clone();
+                let open = w11ui::chrome::dialog_window(ctx, "prompt", &title, [460.0, h], |ui| {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(&p.text).wrap());
+                    ui.add_space(6.0);
+                    let mut enter = false;
+                    if let Some(v) = &mut p.value {
+                        let r = ui.add(egui::TextEdit::singleline(v).desired_width(f32::INFINITY));
+                        if std::mem::take(&mut p.focus) {
+                            r.request_focus();
+                        }
+                        enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    }
+                    if let Some((label, v)) = &mut p.value2 {
+                        ui.add_space(4.0);
+                        ui.label(label.as_str());
+                        ui.add(
+                            egui::TextEdit::multiline(v)
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    if let Some((label, c)) = &mut p.check {
+                        ui.checkbox(c, label.as_str());
+                    }
+                    let valid = p.value.as_ref().is_none_or(|v| {
+                        !v.trim().is_empty() || matches!(p.kind, PromptKind::Stash)
+                    });
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(tr!("dialog.cancel")).clicked() {
+                                answer = Some(false);
+                            }
+                            let b = egui::Button::new(RichText::new(&p.yes).color(Color32::WHITE))
+                                .fill(w11ui::style::accent(ui.visuals()));
+                            if ui.add_enabled(valid, b).clicked() || (valid && enter) {
+                                answer = Some(true);
+                            }
+                        });
+                    });
+                });
+                match answer {
+                    Some(true) => self.finish_prompt(p),
+                    Some(false) => {}
+                    None if open => self.dialog = Some(Dialog::Prompt(p)),
+                    None => {}
+                }
+            }
+            Dialog::Clone(mut c) => {
+                let mut answer = None;
+                let mut browse = false;
+                if let Some(rx) = &c.running {
+                    match rx.try_recv() {
+                        Ok(Ok(path)) => {
+                            self.open_path(ctx, &path, true);
+                            return;
+                        }
+                        Ok(Err(e)) => {
+                            c.error = Some(e);
+                            c.running = None;
+                        }
+                        Err(_) => ctx.request_repaint_after(Duration::from_millis(200)),
+                    }
+                }
+                let target = clone_target(&c.url, &c.parent);
+                let open = w11ui::chrome::dialog_window(
+                    ctx,
+                    "clone",
+                    &tr!("dialog.clone"),
+                    [520.0, 260.0],
+                    |ui| {
+                        let busy = c.running.is_some();
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.label(tr!("dialog.clone_url"));
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut c.url)
+                                    .hint_text("https://github.com/user/repo.git")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if c.url.is_empty() && !r.has_focus() && c.error.is_none() {
+                                r.request_focus();
+                            }
+                            ui.add_space(4.0);
+                            ui.label(tr!("dialog.clone_dir"));
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut c.parent)
+                                        .desired_width(ui.available_width() - 90.0),
+                                );
+                                if ui.button(tr!("dialog.browse")).clicked() {
+                                    browse = true;
+                                }
+                            });
+                            if let Some(t) = &target {
+                                ui.label(
+                                    RichText::new(tr!("dialog.clone_into", path = t.display()))
+                                        .small()
+                                        .color(ui.visuals().weak_text_color()),
+                                );
+                            }
+                        });
+                        if let Some(e) = &c.error {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(e)
+                                        .color(Color32::from_rgb(0xD1, 0x34, 0x38))
+                                        .small(),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button(tr!("dialog.cancel")).clicked() {
+                                        answer = Some(false);
+                                    }
+                                    let b = egui::Button::new(
+                                        RichText::new(tr!("dialog.clone_button"))
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(w11ui::style::accent(ui.visuals()));
+                                    if ui.add_enabled(!busy && target.is_some(), b).clicked() {
+                                        answer = Some(true);
+                                    }
+                                    if busy {
+                                        ui.spinner();
+                                        ui.label(tr!("dialog.cloning"));
+                                    }
+                                },
+                            );
+                        });
+                    },
+                );
+                if browse {
+                    self.dialog = Some(Dialog::Clone(c));
+                    self.pick_folder(&tr!("dialog.clone_dir"), Pick::CloneDir);
+                    return;
+                }
+                match answer {
+                    Some(true) => {
+                        if let Some(t) = target {
+                            let (tx, rx) = channel();
+                            let (url, parent, ctx2) = (
+                                c.url.trim().to_owned(),
+                                PathBuf::from(&c.parent),
+                                ctx.clone(),
+                            );
+                            std::thread::spawn(move || {
+                                let _ = std::fs::create_dir_all(&parent);
+                                let dest = t.to_string_lossy().into_owned();
+                                let o = git::run(&parent, &["clone", "--", &url, &dest], None);
+                                let _ = tx.send(if o.ok {
+                                    Ok(t)
+                                } else {
+                                    Err(git::error_text(&o))
+                                });
+                                ctx2.request_repaint();
+                            });
+                            c.running = Some(rx);
+                            c.error = None;
+                        }
+                        self.dialog = Some(Dialog::Clone(c));
+                    }
+                    Some(false) => {}
+                    None if open || c.running.is_some() => self.dialog = Some(Dialog::Clone(c)),
+                    None => {}
+                }
+            }
+        }
+    }
+}
+
+/// Folder a clone of `url` goes into.
+fn clone_target(url: &str, parent: &str) -> Option<PathBuf> {
+    let url = url.trim().trim_end_matches('/');
+    if url.is_empty() || parent.trim().is_empty() {
+        return None;
+    }
+    let name = url.rsplit(['/', ':']).next()?.trim_end_matches(".git");
+    if name.is_empty() {
+        return None;
+    }
+    let parent = PathBuf::from(shellexpand(parent.trim()));
+    Some(parent.join(name))
+}
+
+fn shellexpand(p: &str) -> String {
+    match p.strip_prefix('~') {
+        Some(rest) => format!("{}{rest}", home().display()),
+        None => p.to_owned(),
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn tilde(p: &str) -> String {
+    let h = home().to_string_lossy().into_owned();
+    match p.strip_prefix(&h) {
+        Some(rest) => format!("~{rest}"),
+        None => p.to_owned(),
+    }
+}
+
+fn open_external(p: &Path) {
+    use std::os::unix::process::CommandExt;
+    let _ = std::process::Command::new("xdg-open")
+        .arg(p)
+        .process_group(0)
+        .spawn();
+}
+
+/// Select the file in the file manager (FileManager1 over D-Bus), or open its folder.
+fn show_in_folder(p: &Path) {
+    let uri = w11ui::xdg::file_uri(p);
+    let ok = std::process::Command::new("dbus-send")
+        .args([
+            "--session",
+            "--dest=org.freedesktop.FileManager1",
+            "--type=method_call",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+        ])
+        .arg(format!("array:string:{uri}"))
+        .arg("string:")
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        open_external(p.parent().unwrap_or(p));
+    }
+}
+
+/// A terminal in `dir`: WTerminal, else Konsole, else the desktop's default terminal.
+fn open_terminal(dir: &Path) {
+    use std::os::unix::process::CommandExt;
+    let d = dir.as_os_str();
+    let tries: [(&str, Vec<&std::ffi::OsStr>); 3] = [
+        ("wterminal", vec!["-d".as_ref(), d]),
+        ("konsole", vec!["--workdir".as_ref(), d]),
+        ("x-terminal-emulator", vec![]),
+    ];
+    for (prog, args) in tries {
+        if std::process::Command::new(prog)
+            .args(args)
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+fn spawn_window(args: &[&str]) -> bool {
+    use std::os::unix::process::CommandExt;
+    match std::env::current_exe() {
+        Ok(exe) => std::process::Command::new(exe)
+            .args(args)
+            .process_group(0)
+            .spawn()
+            .is_ok(),
+        Err(_) => false,
+    }
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(d) = &mut self.dnd {
+            d.fix_input(raw);
+        }
+        if let Some(t) = &mut self.ti {
+            t.inject(raw);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.first_frame {
+            self.first_frame = false;
+            if let Ok(d) = Dnd::new(frame, &ctx) {
+                self.dnd = Some(d);
+            }
+            if let Ok(t) = TextInput::new(frame, &ctx) {
+                self.ti = Some(t);
+            }
+        }
+        if let Some(m) = &mut self.menu {
+            m.attach(frame);
+            self.pending.extend(m.poll());
+        }
+        w11ui::sysconf::poll(&ctx);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_session();
+            // w11ui's Wayland helper threads (input method, drag and drop) share winit's
+            // wl_display: when winit disconnects it on the way out they touch freed memory and
+            // the process dies with SIGSEGV. Everything is saved: leave before that happens.
+            // SAFETY: _exit only ends the process.
+            unsafe { libc::_exit(0) };
+        }
+
+        // background results; refresh when the window comes back to the front, and now and then
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            if let Kind::Repo(r) = &mut t.kind {
+                r.poll();
+                if i == self.active {
+                    if focused && !self.was_focused {
+                        r.refresh();
+                    } else if focused
+                        && r.busy.is_none()
+                        && r.last_refresh.elapsed() > Duration::from_secs(5)
+                    {
+                        r.last_refresh = Instant::now();
+                        r.refresh_status();
+                    }
+                }
+            }
+        }
+        self.was_focused = focused;
+        if focused {
+            ctx.request_repaint_after(Duration::from_secs(5));
+        }
+        self.poll_picker(&ctx);
+        self.handle_dnd(&ctx);
+        if self.dialog.is_none() {
+            self.shortcuts(&ctx);
+        }
+        for a in std::mem::take(&mut self.pending) {
+            self.run(&ctx, a);
+        }
+        if self.tabs.is_empty() {
+            return;
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+
+        self.title_bar(ui);
+        if !self.menu.as_ref().is_some_and(|m| m.is_shown()) {
+            let items = self.global_menu();
+            self.menu_bar(ui, &items);
+        }
+        ctx.data_mut(|d| d.remove::<bool>(views::multiline_id()));
+        let mut out = vec![];
+        match &mut self.tabs[self.active].kind {
+            Kind::Welcome => self.welcome(ui),
+            Kind::Repo(r) => views::repo_ui(ui, r, &mut out),
+        }
+        self.pending.extend(out.into_iter().map(Act::Ui));
+        self.dialogs(&ctx);
+        for a in std::mem::take(&mut self.pending) {
+            self.run(&ctx, a);
+        }
+
+        if let Some(t) = &mut self.ti {
+            let multi = ctx
+                .data(|d| d.get_temp::<bool>(views::multiline_id()))
+                .unwrap_or(false);
+            t.update(&ctx, w11ui::textinput::take_field(&ctx), multi);
+        }
+        if self.menu.is_some() {
+            let items = self.global_menu();
+            if let Some(m) = &mut self.menu {
+                m.set(items);
+            }
+        }
+        w11ui::chrome::window_frame(ui);
+        self.save_session();
+        let title = match &self.tabs[self.active].kind {
+            Kind::Repo(r) => tr!("app.title", name = r.name),
+            Kind::Welcome => tr!("app.name"),
+        };
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+        if !self.pending.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn menu_entries(ui: &mut Ui, items: &[MenuItem<Act>], out: &mut Vec<Act>) {
+    use w11ui::ctxmenu;
+    for m in items {
+        if m.separator {
+            ctxmenu::separator(ui);
+        } else if !m.children.is_empty() {
+            ctxmenu::submenu(
+                ui,
+                None,
+                &m.label
+                    .replace("__", "\u{1}")
+                    .replace('_', "")
+                    .replace('\u{1}', "_"),
+                |ui| menu_entries(ui, &m.children, out),
+            );
+        } else if let Some(a) = &m.action {
+            let check = matches!(
+                m.toggle,
+                Some(w11ui::dbusmenu::Toggle::Check(true) | w11ui::dbusmenu::Toggle::Radio(true))
+            );
+            let keys = m.shortcut.as_deref().map(keys_text).unwrap_or_default();
+            let label = m
+                .label
+                .replace("__", "\u{1}")
+                .replace('_', "")
+                .replace('\u{1}', "_");
+            if ctxmenu::item(ui, check.then_some(Icon::Check), &label, &keys, m.enabled).clicked() {
+                out.push(a.clone());
+                ui.close();
+            }
+        }
+    }
+}
+
+/// dbusmenu shortcut (`["Control", "Shift", "k"]`) as shown in a menu: `Ctrl+Shift+K`.
+fn keys_text(keys: &[String]) -> String {
+    keys.iter()
+        .map(|k| match k.as_str() {
+            "Control" => "Ctrl".to_owned(),
+            k if k.chars().count() == 1 => k.to_uppercase(),
+            k => k.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}

@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=WGit
+GenericName=Git Client
+GenericName[vi]=Trình quản lý Git
+Comment=Windows 11 style Git client: every repository is a tab
+Comment[vi]=Quản lý Git kiểu Windows 11: mỗi repository là một tab
+Exec=wgit %F
+Icon=wgit
+Terminal=false
+StartupNotify=true
+StartupWMClass=wgit
+Categories=Development;RevisionControl;
+Keywords=git;vcs;version control;commit;branch;repository;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New window
+Name[vi]=Cửa sổ mới
+Exec=wgit --new-window
