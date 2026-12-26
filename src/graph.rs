@@ -87,7 +87,7 @@ pub fn layout(commits: &[Commit]) -> Vec<Row> {
     rows
 }
 
-fn free<'a>(lanes: &mut Vec<Option<&'a str>>) -> usize {
+fn free(lanes: &mut Vec<Option<&str>>) -> usize {
     match lanes.iter().position(Option::is_none) {
         Some(i) => i,
         None => {

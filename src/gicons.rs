@@ -10,7 +10,6 @@ pub enum G {
     Push,
     Fetch,
     Stash,
-    History,
     Changes,
     Tag,
     Cloud,
@@ -64,13 +63,6 @@ pub fn paint(p: &Painter, r: Rect, g: G, c: Color32) {
             p.line_segment([at(0.12, 0.22), at(0.88, 0.22)], s);
             p.line_segment([at(0.38, 0.56), at(0.62, 0.56)], s);
         }
-        G::History => {
-            p.circle_stroke(r.center(), r.width() * 0.4, s);
-            p.add(egui::Shape::line(
-                vec![at(0.5, 0.25), at(0.5, 0.5), at(0.68, 0.62)],
-                s,
-            ));
-        }
         G::Changes => {
             let b = Rect::from_min_max(at(0.18, 0.1), at(0.82, 0.9));
             p.rect_stroke(b, 2.0, s, egui::StrokeKind::Middle);
@@ -107,14 +99,14 @@ pub fn text_button(ui: &mut egui::Ui, g: G, text: &str, dropdown: bool) -> egui:
         ui.visuals().weak_text_color().gamma_multiply(0.6)
     };
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, col);
-    let w = 8.0 + 16.0 + 6.0 + galley.size().x + if dropdown { 16.0 } else { 0.0 } + 8.0;
+    let w = 8.0 + 20.0 + 6.0 + galley.size().x + if dropdown { 16.0 } else { 0.0 } + 8.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let v = ui.style().interact(&resp);
         if resp.hovered() || resp.is_pointer_button_down_on() {
             ui.painter().rect_filled(rect, 5.0, v.weak_bg_fill);
         }
-        let ir = Rect::from_center_size(pos2(rect.min.x + 16.0, rect.center().y), vec2(16.0, 16.0));
+        let ir = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(20.0, 20.0));
         let ic = if ui.is_enabled() { accent(ui, g) } else { col };
         paint(ui.painter(), ir, g, ic);
         ui.painter().galley(

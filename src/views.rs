@@ -1,4 +1,5 @@
-//! The inside of a repository tab: command bar, sidebar and the four views.
+//! The inside of a repository tab: the command bar, the menus, the log, diffs and the
+//! dialogs' views; the frame around them is in frame.rs.
 
 use std::path::PathBuf;
 
@@ -41,6 +42,7 @@ pub enum UiAct {
     GoTo(String),
     /// Ask for a hash, branch or tag to go to.
     GoToPrompt,
+    CheckoutRevPrompt,
     /// Compare `from` with `to` (`None` = the working tree).
     PickLogPath {
         folder: bool,
@@ -74,9 +76,21 @@ pub enum UiAct {
     /// Open a terminal in this folder.
     Terminal(PathBuf),
     Copy(String),
+    /// Show a changed file's diff in a tab of its own.
+    ShowDiff(String),
+    /// Open a folder as a repository tab.
+    OpenRepo(PathBuf),
+    /// The worktrees dialog (to add one).
+    Worktrees,
+    /// Focus the commit message.
+    FocusCommit,
 }
 
 /// Id of the commit message box (for keyboard focus and the input method).
+#[path = "frame.rs"]
+mod frame;
+pub use frame::repo_ui;
+
 pub fn message_id() -> egui::Id {
     egui::Id::unique("wgit-commit-message")
 }
@@ -86,60 +100,43 @@ pub fn multiline_id() -> egui::Id {
     egui::Id::unique("wgit-multiline")
 }
 
-pub fn repo_ui(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
-    command_bar(ui, tab, out);
-    banners(ui, tab, out);
-    egui::Panel::left(("side", &tab.id))
-        .resizable(true)
-        .default_size(220.0)
-        .size_range(160.0..=400.0)
-        .frame(
-            egui::Frame::new()
-                .fill(w11ui::style::title_fill(ui.visuals()))
-                .inner_margin(egui::Margin::symmetric(6, 6)),
-        )
-        .show_separator_line(false)
-        .show(ui, |ui| {
-            fill(ui);
-            sidebar(ui, tab, out)
-        });
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
-        .show(ui, |ui| {
-            if let Some(b) = &mut tab.blame {
-                match b.ui(ui, format_time) {
-                    crate::blame::BlameOut::Commit(h) => {
-                        tab.blame = None;
-                        set_view(tab, View::History);
-                        tab.select_commit(&h);
-                    }
-                    crate::blame::BlameOut::Close => tab.blame = None,
-                    crate::blame::BlameOut::Nothing => {}
-                }
-                return;
-            }
-            if tab.blame_loading || tab.compare_loading {
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| ui.spinner());
-                return;
-            }
-            if tab.compare.is_some() {
-                compare_view(ui, tab, out);
-                return;
-            }
-            match tab.view {
-                View::Changes => changes_view(ui, tab, out),
-                View::History => history_view(ui, tab, out),
-                View::Stashes => stashes_view(ui, tab, out),
-                View::Console => console_view(ui, tab),
-            }
-        });
+/// egui keeps a panel at the size its content used: claim the whole panel, so a panel keeps the
+/// size the user dragged it to whatever it shows.
+fn fill(ui: &mut Ui) {
+    let r = ui.max_rect();
+    ui.expand_to_include_rect(r);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Command bar
+/// A view's title row: the title on the left, `buttons` (added right to left) on the right,
+/// with room around them.
+fn header(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
+    header_row(ui, |ui| {
+        ui.label(RichText::new(title).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(12.0);
+            buttons(ui);
+        });
+    });
+}
 
-fn command_bar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
+/// A 30 px row with room above and on the left, for a view's title and buttons.
+fn header_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.add_space(6.0);
+    let size = egui::vec2(ui.available_width(), 30.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.add_space(10.0);
+        contents(ui);
+    });
+    ui.add_space(2.0);
+}
+
+/// The bar under the tabs: branch, Fetch, Pull, Push, Stash, refresh; terminal on the right.
+pub fn command_bar(
+    ui: &mut Ui,
+    tab: &mut RepoTab,
+    out: &mut Vec<UiAct>,
+    tools: &mut dyn FnMut(&mut Ui),
+) {
     egui::Panel::top(("cmdbar", &tab.id))
         .frame(
             egui::Frame::new()
@@ -228,56 +225,67 @@ fn command_bar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                         out.push(UiAct::Stash);
                     }
                 });
-                if icons::button(ui, Icon::Refresh, &tr!("bar.refresh"), false).clicked() {
+                if bar_icon(ui, Icon::Refresh, &tr!("bar.refresh")).clicked() {
                     tab.refresh();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // at the right edge, under the window's close button
-                    if icons::button(ui, Icon::Terminal, &tr!("bar.terminal"), false).clicked() {
+                    if bar_icon(ui, Icon::Terminal, &tr!("bar.terminal")).clicked() {
                         out.push(UiAct::Terminal(tab.root.clone()));
                     }
-                    ui.add_space(6.0);
-                    if let Some(b) = &tab.busy {
-                        ui.label(RichText::new(b).color(ui.visuals().weak_text_color()));
-                        ui.add(egui::Spinner::new().size(14.0));
-                    } else if let Some((n, _)) = &tab.notice {
-                        ui.label(
-                            RichText::new(format!("✓ {n}")).color(ui.visuals().weak_text_color()),
-                        );
-                    }
+                    // the app's own: search
+                    tools(ui);
                 });
             });
         });
 }
 
-/// egui keeps a panel at the size its content used: claim the whole panel, so a panel keeps the
-/// size the user dragged it to whatever it shows.
-fn fill(ui: &mut Ui) {
-    let r = ui.max_rect();
-    ui.expand_to_include_rect(r);
+/// The command bar's search button: Go to Hash/Branch/Tag.
+pub fn bar_search(ui: &mut Ui) -> egui::Response {
+    bar_button(
+        ui,
+        &format!("{} (Ctrl+G)", tr!("title.search")),
+        |p, r, c| icons::paint(p, r, Icon::Search, c),
+    )
 }
 
-/// A view's title row: the title on the left, `buttons` (added right to left) on the right,
-/// with room around them.
-fn header(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
-    header_row(ui, |ui| {
-        ui.label(RichText::new(title).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(12.0);
-            buttons(ui);
-        });
-    });
+fn bar_button(
+    ui: &mut Ui,
+    tip: &str,
+    paint: impl Fn(&egui::Painter, egui::Rect, Color32),
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
+    if resp.hovered() || resp.is_pointer_button_down_on() {
+        ui.painter()
+            .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)),
+        ui.visuals().text_color(),
+    );
+    resp.on_hover_text(tip)
 }
 
-/// A 30 px row with room above and on the left, for a view's title and buttons.
-fn header_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    ui.add_space(6.0);
-    let size = egui::vec2(ui.available_width(), 30.0);
-    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-        ui.add_space(10.0);
-        contents(ui);
-    });
-    ui.add_space(2.0);
+/// An icon button of the command bar, as big as its text buttons' icons.
+fn bar_icon(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let c = match (icon, ui.visuals().dark_mode) {
+        (Icon::Refresh, true) => Color32::from_rgb(0x5F, 0xA8, 0xF2),
+        (Icon::Refresh, false) => Color32::from_rgb(0x1E, 0x6F, 0xC8),
+        _ => ui.visuals().text_color(),
+    };
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)),
+        icon,
+        c,
+    );
+    resp.on_hover_text(tip)
 }
 
 fn separator(ui: &mut Ui) {
@@ -289,67 +297,215 @@ fn separator(ui: &mut Ui) {
     );
 }
 
-fn branch_menu(ui: &mut Ui, tab: &RepoTab, out: &mut Vec<UiAct>) {
+fn branch_query_id(tab: &RepoTab) -> egui::Id {
+    egui::Id::NULL.with(("branch_query", tab.id.clone()))
+}
+
+/// The branch popup, like IntelliJ's: a search box, new branch, checkout a tag or revision,
+/// then the local and the remote branches grouped by folder; each branch opens its actions.
+pub fn branch_menu(ui: &mut Ui, tab: &RepoTab, out: &mut Vec<UiAct>) {
     ctxmenu::begin(ui);
-    if ctxmenu::item(ui, Some(Icon::Plus), &tr!("branch.new"), "", true).clicked() {
-        out.push(UiAct::NewBranch { from: None });
-        ui.close();
+    ui.set_min_width(340.0);
+    let qid = branch_query_id(tab);
+    let mut q: String = ui.data(|d| d.get_temp(qid)).unwrap_or_default();
+    let focus_id = qid.with("focused");
+    let r = egui::TextEdit::singleline(&mut q)
+        .hint_text(tr!("branch.search"))
+        .desired_width(f32::INFINITY)
+        .margin(egui::Margin::symmetric(8, 5))
+        .show(ui);
+    w11ui::textinput::field(ui, &r, &q);
+    if !ui.data(|d| d.get_temp::<bool>(focus_id).unwrap_or(false)) {
+        r.response.request_focus();
+        ui.data_mut(|d| d.insert_temp(focus_id, true));
     }
-    ctxmenu::separator(ui);
+    let needle = q.trim().to_lowercase();
+    ui.data_mut(|d| d.insert_temp(qid, q.clone()));
+    let enter = r.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(4.0);
+    let head = tab.refs.local().find(|b| b.head).map(|b| b.name.clone());
+    let web_host = tab.web().map(|w| w.host.name());
+    let matches = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
+    // the current branch first, like IntelliJ
+    let mut locals: Vec<&crate::git::Branch> =
+        tab.refs.local().filter(|b| matches(&b.name)).collect();
+    locals.sort_by_key(|b| !b.head);
+    let remotes: Vec<&crate::git::Branch> =
+        tab.refs.remote().filter(|b| matches(&b.name)).collect();
+    if enter {
+        // Enter: the first branch found
+        if let Some(b) = locals.iter().find(|b| !b.head) {
+            out.push(UiAct::Git(GitAct::Checkout(b.name.clone())));
+            ui.close();
+        } else if let Some(b) = remotes.first() {
+            out.push(UiAct::Git(GitAct::CheckoutRemote(b.name.clone())));
+            ui.close();
+        }
+    }
+    if needle.is_empty() {
+        // OpenGit's branch popup: sync actions first, then branch actions
+        let idle = tab.busy.is_none();
+        if ctxmenu::item(ui, None, &tr!("branch.update_project"), "", idle).clicked() {
+            out.push(UiAct::Git(GitAct::Pull { rebase: false }));
+            ui.close();
+        }
+        if ctxmenu::item(ui, None, &tr!("branch.commit"), "Ctrl+K", true).clicked() {
+            out.push(UiAct::FocusCommit);
+            ui.close();
+        }
+        if ctxmenu::item(ui, None, &tr!("branch.push"), "Ctrl+Shift+K", idle).clicked() {
+            out.push(UiAct::Git(GitAct::Push { force: false }));
+            ui.close();
+        }
+        ctxmenu::separator(ui);
+        if ctxmenu::item(ui, Some(Icon::Plus), &tr!("branch.new"), "", true).clicked() {
+            out.push(UiAct::NewBranch { from: None });
+            ui.close();
+        }
+        if ctxmenu::item(ui, None, &tr!("branch.checkout_rev"), "", true).clicked() {
+            out.push(UiAct::CheckoutRevPrompt);
+            ui.close();
+        }
+        ctxmenu::separator(ui);
+    }
+    let max_h = (ui.ctx().content_rect().height() - 260.0).max(240.0);
     egui::ScrollArea::vertical()
-        .max_height(420.0)
+        .max_height(max_h)
         .show(ui, |ui| {
-            for b in tab.refs.local() {
-                let head = b.head;
-                let icon = move |ui: &Ui, r: Rect, c: Color32| {
-                    if head {
-                        icons::paint(ui.painter(), r.shrink(1.0), Icon::Check, c)
-                    } else {
-                        gicons::paint(ui.painter(), r, G::Branch, c)
-                    }
-                };
-                let r = ctxmenu::row(
-                    ui,
-                    Some(&icon),
-                    &b.name,
-                    &track_short(&b.track),
-                    true,
-                    false,
-                    false,
-                );
-                if r.clicked() {
-                    if !b.head {
-                        out.push(UiAct::Git(GitAct::Checkout(b.name.clone())));
-                    }
-                    ui.close();
-                }
+            if !locals.is_empty() {
+                popup_section(ui, &tr!("branch.local"));
+                let rows: Vec<(String, &crate::git::Branch)> =
+                    locals.iter().map(|b| (b.name.clone(), *b)).collect();
+                branch_tree(ui, tab, &rows, !needle.is_empty(), "local", &mut |ui, b| {
+                    let web = tab.web_branch(&b.name).and(web_host);
+                    local_branch_menu(ui, b, head.as_deref(), web, out);
+                });
             }
-            let remote: Vec<_> = tab.refs.remote().collect();
-            if !remote.is_empty() {
+            if !remotes.is_empty() {
                 ctxmenu::separator(ui);
-                ctxmenu::submenu_with(
+                popup_section(ui, &tr!("branch.remote"));
+                let rows: Vec<(String, &crate::git::Branch)> =
+                    remotes.iter().map(|b| (b.name.clone(), *b)).collect();
+                branch_tree(
                     ui,
-                    Some(Box::new(|ui: &Ui, r: Rect, c: Color32| {
-                        gicons::paint(ui.painter(), r, G::Cloud, c)
-                    })),
-                    &tr!("branch.remote"),
-                    |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height(420.0)
-                            .show(ui, |ui| {
-                                for b in &remote {
-                                    if ctxmenu::item(ui, None, &b.name, "", true).clicked() {
-                                        out.push(UiAct::Git(GitAct::CheckoutRemote(
-                                            b.name.clone(),
-                                        )));
-                                        ui.close();
-                                    }
-                                }
-                            });
+                    tab,
+                    &rows,
+                    !needle.is_empty(),
+                    "remote",
+                    &mut |ui, b| {
+                        let web = tab.web_branch(&b.name).and(web_host);
+                        remote_branch_menu(ui, b, head.as_deref(), web, out);
                     },
                 );
             }
+            if locals.is_empty() && remotes.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr!("branch.none_found")).color(ui.visuals().weak_text_color()),
+                );
+                ui.add_space(6.0);
+            }
         });
+}
+
+fn popup_section(ui: &mut Ui, title: &str) {
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(title)
+                .small()
+                .strong()
+                .color(ui.visuals().weak_text_color()),
+        );
+    });
+    ui.add_space(2.0);
+}
+
+/// Branches as a tree: `feature/a` and `feature/b` under a `feature` folder that opens and
+/// closes. While searching, the folders are all open.
+/// Paints a row's icon in the given rect and colour.
+type RowPaint = Box<dyn Fn(&Ui, Rect, Color32)>;
+
+fn branch_tree(
+    ui: &mut Ui,
+    tab: &RepoTab,
+    rows: &[(String, &crate::git::Branch)],
+    all_open: bool,
+    key: &str,
+    actions: &mut dyn FnMut(&mut Ui, &crate::git::Branch),
+) {
+    // (folder path, depth) already drawn, and folders closed
+    let mut shown: Vec<String> = vec![];
+    let mut closed: Vec<String> = vec![];
+    for (name, b) in rows {
+        let parts: Vec<&str> = name.split('/').collect();
+        let mut hidden = false;
+        for d in 0..parts.len() - 1 {
+            let folder = parts[..=d].join("/");
+            if closed
+                .iter()
+                .any(|c| folder.starts_with(&format!("{c}/")) || *c == folder)
+            {
+                hidden = true;
+                continue;
+            }
+            if hidden || shown.contains(&folder) {
+                continue;
+            }
+            shown.push(folder.clone());
+            let id = egui::Id::NULL.with(("branch_folder", tab.id.clone(), key, folder.clone()));
+            let open = all_open || ui.data(|m| m.get_temp::<bool>(id).unwrap_or(true));
+            let indent = 14.0 * d as f32;
+            let arrow = if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            let r = ctxmenu::row(
+                ui,
+                Some(&move |ui: &Ui, r: Rect, c: Color32| {
+                    let r = r.translate(vec2(indent, 0.0));
+                    icons::paint(ui.painter(), r.shrink(3.0), arrow, c)
+                }),
+                &format!("{}{}", " ".repeat((indent / 4.0) as usize), parts[d]),
+                "",
+                true,
+                false,
+                false,
+            );
+            if r.clicked() && !all_open {
+                ui.data_mut(|m| m.insert_temp(id, !open));
+            }
+            if !open {
+                closed.push(folder);
+                hidden = true;
+            }
+        }
+        if hidden {
+            continue;
+        }
+        let depth = parts.len() - 1;
+        let indent = 14.0 * depth as f32;
+        let head = b.head;
+        let remote = b.remote;
+        let icon: RowPaint = Box::new(move |ui: &Ui, r: Rect, c: Color32| {
+            let r = r.translate(vec2(indent, 0.0));
+            if head {
+                gicons::paint(ui.painter(), r, G::Branch, gicons::accent(ui, G::Branch))
+            } else if remote {
+                gicons::paint(ui.painter(), r, G::Cloud, c)
+            } else {
+                gicons::paint(ui.painter(), r, G::Branch, c)
+            }
+        });
+        let leaf = parts[depth];
+        let mut text = format!("{}{leaf}", " ".repeat((indent / 4.0) as usize));
+        if !b.track.is_empty() {
+            text.push_str(&format!("   {}", track_short(&b.track)));
+        }
+        ctxmenu::submenu_with(ui, Some(icon), &text, |ui| actions(ui, b));
+    }
 }
 
 fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
@@ -387,6 +543,7 @@ fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         );
     }
     let mut close = false;
+    let mut console = false;
     if let Some(e) = &tab.error {
         info_bar(
             ui,
@@ -398,7 +555,7 @@ fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                         close = true;
                     }
                     if ui.small_button(tr!("banner.console")).clicked() {
-                        tab.view = View::Console;
+                        console = true;
                     }
                     ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                         let text: String = e.lines().take(6).collect::<Vec<_>>().join("\n");
@@ -410,6 +567,9 @@ fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     }
     if close {
         tab.error = None;
+    }
+    if console {
+        set_view(tab, View::Console);
     }
 }
 
@@ -428,274 +588,7 @@ fn info_bar(ui: &mut Ui, id: String, color: Color32, add: impl FnOnce(&mut Ui)) 
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sidebar
-
-fn sidebar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            let n = tab.change_count();
-            let views = [
-                (View::Changes, G::Changes, tr!("view.changes"), n),
-                (View::History, G::History, tr!("view.history"), 0),
-                (
-                    View::Stashes,
-                    G::Stash,
-                    tr!("view.stashes"),
-                    tab.refs.stashes.len(),
-                ),
-            ];
-            for (v, g, name, count) in views {
-                let text = if count > 0 {
-                    format!("{name}  ({count})")
-                } else {
-                    name
-                };
-                if icons::side_row_custom(ui, &text, tab.view == v, 0.0, false, |ui, r| {
-                    gicons::paint(ui.painter(), r.shrink(1.0), g, gicons::accent(ui, g))
-                })
-                .clicked()
-                {
-                    set_view(tab, v);
-                }
-            }
-            if icons::side_row(
-                ui,
-                Icon::Terminal,
-                &tr!("view.console"),
-                tab.view == View::Console,
-                0.0,
-            )
-            .clicked()
-            {
-                set_view(tab, View::Console);
-            }
-            ui.add_space(10.0);
-            section(ui, &tr!("side.branches"));
-            let head = tab.refs.local().find(|b| b.head).map(|b| b.name.clone());
-            let web_host = tab.web().map(|w| w.host.name());
-            let locals: Vec<_> = tab.refs.local().cloned().collect();
-            for b in &locals {
-                let sel =
-                    tab.view == View::History && tab.log_branch.as_deref() == Some(b.name.as_str());
-                let label = if b.track.is_empty() {
-                    b.name.clone()
-                } else {
-                    format!("{}  {}", b.name, track_short(&b.track))
-                };
-                let r = icons::side_row_custom(ui, &label, sel, 0.0, false, |ui, r| {
-                    let c = if b.head {
-                        gicons::accent(ui, G::Branch)
-                    } else {
-                        ui.visuals().weak_text_color()
-                    };
-                    gicons::paint(ui.painter(), r.shrink(2.0), G::Branch, c);
-                });
-                let r = if b.head {
-                    r.on_hover_text(tr!("side.current", name = b.name))
-                } else {
-                    r.on_hover_text(
-                        b.upstream
-                            .as_deref()
-                            .map(|u| tr!("side.tracks", name = u))
-                            .unwrap_or_default(),
-                    )
-                };
-                if b.head {
-                    ui.painter().circle_filled(
-                        pos2(r.rect.max.x - 10.0, r.rect.center().y),
-                        3.5,
-                        gicons::accent(ui, G::Branch),
-                    );
-                }
-                if r.clicked() {
-                    show_branch(tab, Some(b.name.clone()));
-                }
-                if r.double_clicked() && !b.head {
-                    out.push(UiAct::Git(GitAct::Checkout(b.name.clone())));
-                }
-                let web = tab.web_branch(&b.name).and(web_host);
-                r.context_menu(|ui| local_branch_menu(ui, b, head.as_deref(), web, out));
-            }
-            let remotes: Vec<_> = tab.refs.remote().cloned().collect();
-            if !remotes.is_empty() {
-                ui.add_space(8.0);
-                egui::CollapsingHeader::new(RichText::new(tr!("side.remote")).small().strong())
-                    .id_salt(("remotes", &tab.id))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        for b in &remotes {
-                            let sel = tab.view == View::History
-                                && tab.log_branch.as_deref() == Some(b.name.as_str());
-                            let r =
-                                icons::side_row_custom(ui, &b.name, sel, 0.0, false, |ui, r| {
-                                    gicons::paint(
-                                        ui.painter(),
-                                        r.shrink(2.0),
-                                        G::Cloud,
-                                        ui.visuals().weak_text_color(),
-                                    )
-                                });
-                            if r.clicked() {
-                                show_branch(tab, Some(b.name.clone()));
-                            }
-                            if r.double_clicked() {
-                                out.push(UiAct::Git(GitAct::CheckoutRemote(b.name.clone())));
-                            }
-                            r.context_menu(|ui| {
-                                ctxmenu::begin(ui);
-                                if ctxmenu::item(ui, None, &tr!("menu.checkout"), "", true)
-                                    .clicked()
-                                {
-                                    out.push(UiAct::Git(GitAct::CheckoutRemote(b.name.clone())));
-                                    ui.close();
-                                }
-                                ctxmenu::separator(ui);
-                                compare_items(ui, &b.name, false, out);
-                                if web_host.is_some() {
-                                    web_item(ui, web_host, WebTarget::Branch(b.name.clone()), out);
-                                    ctxmenu::separator(ui);
-                                }
-                                if ctxmenu::item(
-                                    ui,
-                                    Some(Icon::Plus),
-                                    &tr!("menu.new_branch_from", name = b.name),
-                                    "",
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    out.push(UiAct::NewBranch {
-                                        from: Some(b.name.clone()),
-                                    });
-                                    ui.close();
-                                }
-                                ctxmenu::separator(ui);
-                                if let Some(h) = &head {
-                                    if ctxmenu::row(
-                                        ui,
-                                        Some(&|ui: &Ui, r: Rect, c: Color32| {
-                                            gicons::paint(ui.painter(), r, G::Merge, c)
-                                        }),
-                                        &tr!("menu.merge_into", name = b.name, into = h),
-                                        "",
-                                        true,
-                                        false,
-                                        false,
-                                    )
-                                    .clicked()
-                                    {
-                                        out.push(UiAct::Git(GitAct::Merge(b.name.clone())));
-                                        ui.close();
-                                    }
-                                    if ctxmenu::item(
-                                        ui,
-                                        None,
-                                        &tr!("menu.rebase_onto", name = h, onto = b.name),
-                                        "",
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        out.push(UiAct::Git(GitAct::Rebase(b.name.clone())));
-                                        ui.close();
-                                    }
-                                    ctxmenu::separator(ui);
-                                }
-                                if ctxmenu::item(
-                                    ui,
-                                    Some(Icon::Delete),
-                                    &tr!("menu.delete_remote"),
-                                    "",
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    out.push(UiAct::Git(GitAct::DeleteRemoteBranch(
-                                        b.name.clone(),
-                                    )));
-                                    ui.close();
-                                }
-                            });
-                        }
-                    });
-            }
-            let tags = tab.refs.tags.clone();
-            if !tags.is_empty() {
-                egui::CollapsingHeader::new(RichText::new(tr!("side.tags")).small().strong())
-                    .id_salt(("tags", &tab.id))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        for t in tags.iter().rev() {
-                            let sel = tab.view == View::History
-                                && tab.log_branch.as_deref() == Some(t.as_str());
-                            let r = icons::side_row_custom(ui, t, sel, 0.0, false, |ui, r| {
-                                gicons::paint(
-                                    ui.painter(),
-                                    r.shrink(2.0),
-                                    G::Tag,
-                                    gicons::accent(ui, G::Tag),
-                                )
-                            });
-                            if r.clicked() {
-                                show_branch(tab, Some(t.clone()));
-                            }
-                            r.context_menu(|ui| {
-                                ctxmenu::begin(ui);
-                                if ctxmenu::item(ui, None, &tr!("menu.checkout"), "", true)
-                                    .clicked()
-                                {
-                                    out.push(UiAct::Git(GitAct::CheckoutCommit(t.clone())));
-                                    ui.close();
-                                }
-                                ctxmenu::separator(ui);
-                                compare_items(ui, t, false, out);
-                                if ctxmenu::item(
-                                    ui,
-                                    Some(Icon::Plus),
-                                    &tr!("menu.new_branch_from", name = t),
-                                    "",
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    out.push(UiAct::NewBranch {
-                                        from: Some(t.clone()),
-                                    });
-                                    ui.close();
-                                }
-                                if ctxmenu::item(
-                                    ui,
-                                    Some(Icon::Copy),
-                                    &tr!("menu.copy_name"),
-                                    "",
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    out.push(UiAct::Copy(t.clone()));
-                                    ui.close();
-                                }
-                                ctxmenu::separator(ui);
-                                if ctxmenu::item(
-                                    ui,
-                                    Some(Icon::Delete),
-                                    &tr!("menu.delete_tag"),
-                                    "",
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    out.push(UiAct::Git(GitAct::DeleteTag(t.clone())));
-                                    ui.close();
-                                }
-                            });
-                        }
-                    });
-            }
-        });
-}
+// Menus of branches, tags and files
 
 /// A page of the repository on its host.
 #[derive(Clone, Debug)]
@@ -711,18 +604,6 @@ fn web_item(ui: &mut Ui, host: Option<&str>, target: WebTarget, out: &mut Vec<Ui
     let Some(h) = host else { return };
     if ctxmenu::item(ui, None, &tr!("menu.open_web", host = h), "", true).clicked() {
         out.push(UiAct::OpenWeb(target));
-        ui.close();
-    }
-}
-
-/// "Copy as patch" and "Create patch…".
-fn patch_items(ui: &mut Ui, make: impl Fn(bool) -> UiAct, out: &mut Vec<UiAct>) {
-    if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_patch"), "", true).clicked() {
-        out.push(make(true));
-        ui.close();
-    }
-    if ctxmenu::item(ui, None, &tr!("menu.create_patch_here"), "", true).clicked() {
-        out.push(make(false));
         ui.close();
     }
 }
@@ -755,16 +636,12 @@ fn local_branch_menu(
     web: Option<&str>,
     out: &mut Vec<UiAct>,
 ) {
+    // the order of IntelliJ's branch actions
     ctxmenu::begin(ui);
+    let other = head.filter(|h| *h != b.name);
     if ctxmenu::item(ui, None, &tr!("menu.checkout"), "", !b.head).clicked() {
         out.push(UiAct::Git(GitAct::Checkout(b.name.clone())));
         ui.close();
-    }
-    ctxmenu::separator(ui);
-    compare_items(ui, &b.name, b.head, out);
-    if web.is_some() {
-        web_item(ui, web, WebTarget::Branch(b.name.clone()), out);
-        ctxmenu::separator(ui);
     }
     if ctxmenu::item(
         ui,
@@ -780,51 +657,102 @@ fn local_branch_menu(
         });
         ui.close();
     }
-    if let Some(h) = head.filter(|h| *h != b.name) {
-        ctxmenu::separator(ui);
-        if ctxmenu::row(
-            ui,
-            Some(&|ui: &Ui, r: Rect, c: Color32| gicons::paint(ui.painter(), r, G::Merge, c)),
-            &tr!("menu.merge_into", name = b.name, into = h),
-            "",
-            true,
-            false,
-            false,
-        )
-        .clicked()
-        {
-            out.push(UiAct::Git(GitAct::Merge(b.name.clone())));
-            ui.close();
-        }
-        if ctxmenu::item(
-            ui,
-            None,
-            &tr!("menu.rebase_onto", name = h, onto = b.name),
-            "",
-            true,
-        )
-        .clicked()
-        {
-            out.push(UiAct::Git(GitAct::Rebase(b.name.clone())));
-            ui.close();
-        }
-    }
     ctxmenu::separator(ui);
-    if b.head && ctxmenu::item(ui, None, &tr!("bar.push"), "", true).clicked() {
+    compare_items(ui, &b.name, b.head, out);
+    if let Some(h) = other {
+        branch_merge_items(ui, &b.name, h, out);
+    }
+    if ctxmenu::item(ui, None, &tr!("bar.push"), "", b.head).clicked() {
         out.push(UiAct::Git(GitAct::Push { force: false }));
         ui.close();
     }
+    ctxmenu::separator(ui);
     if ctxmenu::item(ui, Some(Icon::Rename), &tr!("menu.rename"), "", true).clicked() {
         out.push(UiAct::RenameBranch(b.name.clone()));
-        ui.close();
-    }
-    if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_name"), "", true).clicked() {
-        out.push(UiAct::Copy(b.name.clone()));
         ui.close();
     }
     if ctxmenu::item(ui, Some(Icon::Delete), &tr!("menu.delete"), "", !b.head).clicked() {
         out.push(UiAct::DeleteBranch(b.name.clone()));
         ui.close();
+    }
+    ctxmenu::separator(ui);
+    if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_name"), "", true).clicked() {
+        out.push(UiAct::Copy(b.name.clone()));
+        ui.close();
+    }
+    web_item(ui, web, WebTarget::Branch(b.name.clone()), out);
+}
+
+/// "Rebase current onto it" and "Merge it into current", in IntelliJ's order.
+fn branch_merge_items(ui: &mut Ui, name: &str, head: &str, out: &mut Vec<UiAct>) {
+    if ctxmenu::item(
+        ui,
+        None,
+        &tr!("menu.rebase_onto", name = head, onto = name),
+        "",
+        true,
+    )
+    .clicked()
+    {
+        out.push(UiAct::Git(GitAct::Rebase(name.to_owned())));
+        ui.close();
+    }
+    if ctxmenu::row(
+        ui,
+        Some(&|ui: &Ui, r: Rect, c: Color32| gicons::paint(ui.painter(), r, G::Merge, c)),
+        &tr!("menu.merge_into", name = name, into = head),
+        "",
+        true,
+        false,
+        false,
+    )
+    .clicked()
+    {
+        out.push(UiAct::Git(GitAct::Merge(name.to_owned())));
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+}
+
+fn remote_branch_menu(
+    ui: &mut Ui,
+    b: &crate::git::Branch,
+    head: Option<&str>,
+    web: Option<&str>,
+    out: &mut Vec<UiAct>,
+) {
+    // the order of IntelliJ's remote branch actions
+    ctxmenu::begin(ui);
+    if ctxmenu::item(ui, None, &tr!("menu.checkout"), "", true).clicked() {
+        out.push(UiAct::Git(GitAct::CheckoutRemote(b.name.clone())));
+        ui.close();
+    }
+    if ctxmenu::item(
+        ui,
+        Some(Icon::Plus),
+        &tr!("menu.new_branch_from", name = b.name),
+        "",
+        true,
+    )
+    .clicked()
+    {
+        out.push(UiAct::NewBranch {
+            from: Some(b.name.clone()),
+        });
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+    compare_items(ui, &b.name, false, out);
+    if let Some(h) = head {
+        branch_merge_items(ui, &b.name, h, out);
+    }
+    if ctxmenu::item(ui, Some(Icon::Delete), &tr!("menu.delete_remote"), "", true).clicked() {
+        out.push(UiAct::Git(GitAct::DeleteRemoteBranch(b.name.clone())));
+        ui.close();
+    }
+    if web.is_some() {
+        ctxmenu::separator(ui);
+        web_item(ui, web, WebTarget::Branch(b.name.clone()), out);
     }
 }
 
@@ -845,56 +773,83 @@ fn track_short(t: &str) -> String {
         .join(" ")
 }
 
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(title)
-            .small()
-            .strong()
-            .color(ui.visuals().weak_text_color()),
-    );
-    ui.add_space(2.0);
+/// Show a tool window's tab: Commit or Stash in the Commit window, Log, Console or
+/// Worktrees in the Git window. The editor keeps what it shows.
+pub fn set_view(tab: &mut RepoTab, v: View) {
+    if v.in_commit_window() {
+        tab.show_commit = true;
+        tab.commit_tab = v;
+    } else {
+        tab.show_git = true;
+        tab.git_tab = v;
+        if v == View::Worktrees {
+            tab.worktree_list = None;
+        }
+    }
+    if v == View::History && !tab.log_loaded {
+        tab.load_log();
+    }
 }
 
-pub fn set_view(tab: &mut RepoTab, v: View) {
-    if tab.view == v {
-        return;
-    }
-    tab.view = v;
-    tab.diff = None;
-    tab.diff_key = None;
-    match v {
-        View::History => {
-            if !tab.log_loaded {
-                tab.load_log();
-            } else if let Some(i) = tab.sel_change {
-                reshow_change(tab, i);
-            }
+/// Show the window and tab of `v`, or hide the window when it already shows it
+/// (IntelliJ's Alt+0 / Alt+9).
+pub fn toggle_view(tab: &mut RepoTab, v: View) {
+    let shown = if v.in_commit_window() {
+        tab.show_commit && tab.commit_tab == v
+    } else {
+        tab.show_git && tab.git_tab == v
+    };
+    if shown {
+        if v.in_commit_window() {
+            tab.show_commit = false;
+        } else {
+            tab.show_git = false;
         }
-        View::Changes => {
-            if let Some((p, s)) = tab.sel_file.clone() {
-                tab.select_file(&p, s);
-            }
-        }
-        View::Stashes => {
-            if let Some(i) = tab.sel_stash {
-                tab.select_stash(i);
-            }
-        }
-        View::Console => {}
+    } else {
+        set_view(tab, v);
     }
 }
 
 fn show_branch(tab: &mut RepoTab, b: Option<String>) {
     let changed = tab.log_branch != b;
     tab.log_branch = b;
-    if tab.view != View::History {
-        set_view(tab, View::History);
-        if changed {
-            tab.load_log();
-        }
-    } else if changed {
+    set_view(tab, View::History);
+    if changed {
         tab.load_log();
+    }
+}
+
+/// The menu of a tag.
+fn tag_menu(ui: &mut Ui, t: &str, out: &mut Vec<UiAct>) {
+    ctxmenu::begin(ui);
+    if ctxmenu::item(ui, None, &tr!("menu.checkout"), "", true).clicked() {
+        out.push(UiAct::Git(GitAct::CheckoutCommit(t.to_owned())));
+        ui.close();
+    }
+    if ctxmenu::item(
+        ui,
+        Some(Icon::Plus),
+        &tr!("menu.new_branch_from", name = t),
+        "",
+        true,
+    )
+    .clicked()
+    {
+        out.push(UiAct::NewBranch {
+            from: Some(t.to_owned()),
+        });
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+    compare_items(ui, t, false, out);
+    if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_name"), "", true).clicked() {
+        out.push(UiAct::Copy(t.to_owned()));
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+    if ctxmenu::item(ui, Some(Icon::Delete), &tr!("menu.delete_tag"), "", true).clicked() {
+        out.push(UiAct::Git(GitAct::DeleteTag(t.to_owned())));
+        ui.close();
     }
 }
 
@@ -1070,447 +1025,117 @@ fn file_row(
             egui::TextStyle::Monospace.resolve(ui.style()),
             status_color(ui, letter),
         );
-        if let Some((icon, tip)) = button {
-            if resp.hovered() || selected {
-                let br = Rect::from_center_size(
-                    pos2(rect.max.x - 36.0, rect.center().y),
-                    vec2(20.0, 20.0),
-                );
-                let b = ui
-                    .interact(
-                        br,
-                        ui.scope_id().with(("filebtn", path, selected)),
-                        Sense::click(),
-                    )
-                    .on_hover_text(tip);
-                if b.hovered() {
-                    ui.painter()
-                        .rect_filled(br, 4.0, ui.visuals().widgets.hovered.bg_fill);
-                }
-                icons::paint(
-                    ui.painter(),
-                    br.shrink(5.0),
-                    icon,
-                    ui.visuals().text_color(),
-                );
-                hit = b.clicked();
+        if let Some((icon, tip)) = button
+            && (resp.hovered() || selected)
+        {
+            let br =
+                Rect::from_center_size(pos2(rect.max.x - 36.0, rect.center().y), vec2(20.0, 20.0));
+            let b = ui
+                .interact(
+                    br,
+                    ui.scope_id().with(("filebtn", path, selected)),
+                    Sense::click(),
+                )
+                .on_hover_text(tip);
+            if b.hovered() {
+                ui.painter()
+                    .rect_filled(br, 4.0, ui.visuals().widgets.hovered.bg_fill);
             }
+            icons::paint(
+                ui.painter(),
+                br.shrink(5.0),
+                icon,
+                ui.visuals().text_color(),
+            );
+            hit = b.clicked();
         }
     }
     (resp.on_hover_text(path), hit)
 }
 
-fn group_header(ui: &mut Ui, title: &str, n: usize, buttons: &[(Icon, String)]) -> Option<usize> {
-    let mut clicked = None;
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(format!("{title}  {n}"))
-                .small()
-                .strong()
-                .color(ui.visuals().weak_text_color()),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for (i, (icon, tip)) in buttons.iter().enumerate().rev() {
-                if icons::button(ui, *icon, tip, false).clicked() {
-                    clicked = Some(i);
-                }
-            }
-        });
-    });
-    clicked
-}
-
-fn file_menu(ui: &mut Ui, tab: &RepoTab, f: &FileEntry, staged: bool, out: &mut Vec<UiAct>) {
-    ctxmenu::begin(ui);
-    let full = tab.root.join(&f.path);
-    if f.kind == Kind::Conflict {
-        if ctxmenu::item(ui, None, &tr!("menu.accept_ours"), "", true).clicked() {
-            out.push(UiAct::Git(GitAct::Ours(vec![f.path.clone()])));
-            ui.close();
-        }
-        if ctxmenu::item(ui, None, &tr!("menu.accept_theirs"), "", true).clicked() {
-            out.push(UiAct::Git(GitAct::Theirs(vec![f.path.clone()])));
-            ui.close();
-        }
-        if ctxmenu::item(ui, None, &tr!("merge.open"), "", true).clicked() {
-            out.push(UiAct::Merge(f.path.clone()));
-            ui.close();
-        }
-        if ctxmenu::item(ui, Some(Icon::Check), &tr!("menu.mark_resolved"), "", true).clicked() {
-            out.push(UiAct::Git(GitAct::Resolved(f.path.clone())));
-            ui.close();
-        }
-        ctxmenu::separator(ui);
-    } else if staged {
-        if ctxmenu::item(ui, None, &tr!("menu.unstage"), "", true).clicked() {
-            out.push(UiAct::Git(GitAct::Unstage(vec![f.path.clone()])));
-            ui.close();
-        }
-    } else {
-        if ctxmenu::item(ui, Some(Icon::Plus), &tr!("menu.stage"), "", true).clicked() {
-            out.push(UiAct::Git(GitAct::Stage(vec![f.path.clone()])));
-            ui.close();
-        }
-        let label = if f.kind == Kind::Untracked {
-            tr!("menu.delete_file")
-        } else {
-            tr!("menu.discard")
-        };
-        if ctxmenu::item(ui, Some(Icon::Delete), &label, "", true).clicked() {
-            out.push(UiAct::Git(GitAct::Discard(vec![f.clone()])));
-            ui.close();
+/// Commit: the checked files (IntelliJ's way) or what is staged.
+fn commit_act(
+    by_check: bool,
+    checked: &[FileEntry],
+    excluded: &std::collections::HashMap<String, std::collections::HashSet<u64>>,
+    push: bool,
+) -> GitAct {
+    if !by_check {
+        return GitAct::Commit { push };
+    }
+    let mut paths = vec![];
+    for f in checked {
+        paths.push(f.path.clone());
+        if let Some(o) = &f.orig {
+            paths.push(o.clone());
         }
     }
-    ctxmenu::separator(ui);
-    let tracked = f.kind != Kind::Untracked;
-    if ctxmenu::item(ui, None, &tr!("menu.file_history"), "", tracked).clicked() {
-        out.push(UiAct::FileHistory(Some(f.path.clone())));
-        ui.close();
-    }
-    if ctxmenu::item(ui, None, &tr!("menu.blame"), "", tracked && full.exists()).clicked() {
-        out.push(UiAct::Blame {
-            rev: None,
-            path: f.path.clone(),
-        });
-        ui.close();
-    }
-    if f.kind != Kind::Conflict {
-        ctxmenu::separator(ui);
-        let file = (f.path.clone(), f.kind == Kind::Untracked);
-        patch_items(
-            ui,
-            |copy| UiAct::ChangesPatch {
-                files: vec![file.clone()],
-                copy,
-            },
-            out,
-        );
-    }
-    ctxmenu::separator(ui);
-    if ctxmenu::item(ui, Some(Icon::Open), &tr!("menu.open"), "", full.exists()).clicked() {
-        out.push(UiAct::Open(full.clone()));
-        ui.close();
-    }
-    if ctxmenu::item(ui, None, &tr!("menu.show_in_folder"), "", true).clicked() {
-        out.push(UiAct::ShowInFolder(full.clone()));
-        ui.close();
-    }
-    if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_path"), "", true).clicked() {
-        out.push(UiAct::Copy(f.path.clone()));
-        ui.close();
-    }
-    if f.kind == Kind::Untracked && ctxmenu::item(ui, None, &tr!("menu.ignore"), "", true).clicked()
-    {
-        out.push(UiAct::Git(GitAct::Ignore(f.path.clone())));
-        ui.close();
-    }
-}
-
-fn changes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
-    egui::Panel::left(("changes_list", &tab.id))
-        .resizable(true)
-        .default_size(360.0)
-        .size_range(240.0..=ui.available_width().max(300.0) * 0.7)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 6)))
-        .show(ui, |ui| {
-            fill(ui);
-            egui::Panel::bottom(("commit_box", &tab.id))
-                .frame(egui::Frame::new().inner_margin(egui::Margin {
-                    left: 2,
-                    right: 2,
-                    top: 8,
-                    bottom: 2,
-                }))
-                .show_separator_line(true)
-                .show(ui, |ui| commit_box(ui, tab, out));
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new())
-                .show(ui, |ui| file_lists(ui, tab, out));
-        });
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new())
-        .show(ui, |ui| {
-            if let Some(m) = &mut tab.merge {
-                match m.ui(ui) {
-                    crate::merge::MergeOut::Apply(text) => {
-                        let path = m.path.clone();
-                        out.push(UiAct::Git(GitAct::WriteResolved { path, text }));
-                    }
-                    crate::merge::MergeOut::Close => tab.merge = None,
-                    crate::merge::MergeOut::Nothing => {}
-                }
-                return;
-            }
-            if tab.merge_loading.is_some() {
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| ui.spinner());
-                return;
-            }
-            let Some((path, staged)) = tab.sel_file.clone() else {
-                empty_note(
-                    ui,
-                    &if tab.status.is_none() {
-                        tr!("changes.loading")
-                    } else if tab.change_count() == 0 {
-                        tr!("changes.clean")
-                    } else {
-                        tr!("changes.pick")
-                    },
-                );
-                return;
-            };
-            let entry = tab.files().find(|f| f.path == path).cloned();
-            // header: path and file buttons
-            header_row(ui, |ui| {
-                ui.label(RichText::new(&path).strong());
-                ui.label(
-                    RichText::new(if staged {
-                        tr!("changes.staged_tag")
-                    } else {
-                        tr!("changes.unstaged_tag")
-                    })
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(12.0);
-                    if let Some(f) = &entry {
-                        if icons::button(ui, Icon::Open, &tr!("menu.open"), false).clicked() {
-                            out.push(UiAct::Open(tab.root.join(&f.path)));
-                        }
-                        if staged {
-                            if ui.button(tr!("menu.unstage")).clicked() {
-                                out.push(UiAct::Git(GitAct::Unstage(vec![f.path.clone()])));
-                            }
-                        } else if f.kind == Kind::Conflict {
-                            let b = egui::Button::new(tr!("merge.open"))
-                                .fill(w11ui::style::accent(ui.visuals()));
-                            if ui.add(b).clicked() {
-                                out.push(UiAct::Merge(f.path.clone()));
-                            }
-                        } else if ui.button(tr!("menu.stage")).clicked() {
-                            out.push(UiAct::Git(GitAct::Stage(vec![f.path.clone()])));
-                        }
-                    }
-                });
-            });
-            ui.separator();
-            let actions: Vec<(HunkAction, String)> = match &entry {
-                Some(f) if f.kind == Kind::Changed && staged => {
-                    vec![(HunkAction::Unstage, tr!("hunk.unstage"))]
-                }
-                Some(f) if f.kind == Kind::Changed => vec![
-                    (HunkAction::Discard, tr!("hunk.discard")),
-                    (HunkAction::Stage, tr!("hunk.stage")),
-                ],
-                _ => vec![],
-            };
-            if let Some(a) = diff_pane(ui, tab, &actions) {
-                out.push(UiAct::Git(a));
-            }
-        });
-}
-
-fn file_lists(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
-    let files: Vec<FileEntry> = tab.files().cloned().collect();
-    let conflicts: Vec<&FileEntry> = files.iter().filter(|f| f.kind == Kind::Conflict).collect();
-    let staged: Vec<&FileEntry> = files.iter().filter(|f| f.staged()).collect();
-    let unstaged: Vec<&FileEntry> = files
+    let add = checked
         .iter()
-        .filter(|f| f.unstaged() || f.kind == Kind::Untracked)
+        .filter(|f| f.kind == Kind::Untracked)
+        .map(|f| f.path.clone())
         .collect();
-    let sel = tab.sel_file.clone();
-    let is_sel = |p: &str, s: bool| sel.as_ref().is_some_and(|(sp, ss)| sp == p && *ss == s);
-    let mut select: Option<(String, bool)> = None;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if !conflicts.is_empty() {
-                group_header(ui, &tr!("changes.conflicts"), conflicts.len(), &[]);
-                for f in &conflicts {
-                    let (r, _) = file_row(ui, &f.path, None, 'U', is_sel(&f.path, false), None);
-                    if r.double_clicked() {
-                        out.push(UiAct::Merge(f.path.clone()));
-                    } else if r.clicked() {
-                        select = Some((f.path.clone(), false));
-                    }
-                    r.context_menu(|ui| file_menu(ui, tab, f, false, out));
-                }
-                ui.add_space(8.0);
-            }
-            if !staged.is_empty() {
-                if group_header(
-                    ui,
-                    &tr!("changes.staged"),
-                    staged.len(),
-                    &[(Icon::Minimize, tr!("changes.unstage_all"))],
-                )
-                .is_some()
-                {
-                    out.push(UiAct::Git(GitAct::UnstageAll));
-                }
-                for f in &staged {
-                    let (r, hit) = file_row(
-                        ui,
-                        &f.path,
-                        f.orig.as_deref(),
-                        f.index,
-                        is_sel(&f.path, true),
-                        Some((Icon::Minimize, tr!("menu.unstage"))),
-                    );
-                    if hit || r.double_clicked() {
-                        out.push(UiAct::Git(GitAct::Unstage(vec![f.path.clone()])));
-                    } else if r.clicked() {
-                        select = Some((f.path.clone(), true));
-                    }
-                    r.context_menu(|ui| file_menu(ui, tab, f, true, out));
-                }
-                ui.add_space(8.0);
-            }
-            if !unstaged.is_empty() {
-                let b = group_header(
-                    ui,
-                    &tr!("changes.changes"),
-                    unstaged.len(),
-                    &[
-                        (Icon::Delete, tr!("changes.discard_all")),
-                        (Icon::Plus, tr!("changes.stage_all")),
-                    ],
-                );
-                match b {
-                    Some(0) => out.push(UiAct::Git(GitAct::Discard(
-                        unstaged.iter().map(|f| (*f).clone()).collect(),
-                    ))),
-                    Some(_) => out.push(UiAct::Git(GitAct::StageAll)),
-                    None => {}
-                }
-                for f in &unstaged {
-                    let letter = if f.kind == Kind::Untracked {
-                        '?'
-                    } else {
-                        f.work
-                    };
-                    let (r, hit) = file_row(
-                        ui,
-                        &f.path,
-                        None,
-                        letter,
-                        is_sel(&f.path, false),
-                        Some((Icon::Plus, tr!("menu.stage"))),
-                    );
-                    if hit || r.double_clicked() {
-                        out.push(UiAct::Git(GitAct::Stage(vec![f.path.clone()])));
-                    } else if r.clicked() {
-                        select = Some((f.path.clone(), false));
-                    }
-                    r.context_menu(|ui| file_menu(ui, tab, f, false, out));
-                }
-            }
-            if files.is_empty() && tab.status.is_some() {
-                ui.add_space(20.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(tr!("changes.clean")).color(ui.visuals().weak_text_color()),
-                    )
-                });
-            }
-        });
-    if let Some((p, s)) = select {
-        tab.select_file(&p, s);
-    }
-}
-
-fn commit_box(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
-    let staged = tab.files().filter(|f| f.staged()).count();
-    let any = tab.change_count() > 0;
-    let hint = if tab.amend {
-        tr!("commit.hint_amend")
-    } else {
-        tr!("commit.hint")
-    };
-    let te = egui::TextEdit::multiline(&mut tab.message)
-        .id(message_id())
-        .hint_text(hint)
-        .desired_rows(4)
-        .desired_width(f32::INFINITY)
-        .lock_focus(true);
-    let resp = te.show(ui);
-    w11ui::textinput::field(ui, &resp, &tab.message);
-    if resp.response.has_focus() {
-        ui.ctx().data_mut(|d| d.insert_temp(multiline_id(), true));
-    }
-    let ctrl_enter = resp.response.has_focus()
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-    ui.horizontal_wrapped(|ui| {
-        let mut amend = tab.amend;
-        if ui.checkbox(&mut amend, tr!("commit.amend")).changed() {
-            tab.set_amend(amend);
-        }
-        ui.checkbox(&mut tab.signoff, tr!("commit.signoff"));
-        ui.checkbox(&mut tab.run_hooks, tr!("commit.hooks"))
-            .on_hover_text(tr!("commit.hooks_tip"));
-    });
-    let can = tab.busy.is_none()
-        && !tab.message.trim().is_empty()
-        && (any || tab.amend)
-        && tab.status.as_ref().is_some_and(|s| {
-            s.in_progress.is_none() || s.files.iter().all(|f| f.kind != Kind::Conflict)
-        });
-    ui.horizontal(|ui| {
-        let label = if tab.amend {
-            tr!("commit.amend_button")
-        } else if staged == 0 {
-            tr!("commit.commit_all")
-        } else {
-            tr!("commit.commit_n", n = staged)
-        };
-        let primary = if can {
-            egui::Button::new(RichText::new(label).color(Color32::WHITE))
-                .fill(w11ui::style::accent(ui.visuals()))
-        } else {
-            egui::Button::new(label)
-        }
-        .min_size(vec2(0.0, 28.0));
-        if ui
-            .add_enabled(can, primary)
-            .on_hover_text("Ctrl+Enter")
-            .clicked()
-            || (can && ctrl_enter)
-        {
-            out.push(UiAct::Git(GitAct::Commit { push: false }));
-        }
-        if ui
-            .add_enabled(
-                can,
-                egui::Button::new(tr!("commit.and_push")).min_size(vec2(0.0, 28.0)),
-            )
-            .clicked()
-        {
-            out.push(UiAct::Git(GitAct::Commit { push: true }));
-        }
-    });
-    if !tab.identity.trim().is_empty() && tab.identity.trim() != "<>" {
-        ui.label(
-            RichText::new(tr!("commit.as", who = tab.identity))
-                .small()
-                .color(ui.visuals().weak_text_color()),
-        );
+    // files with some of their blocks left out
+    let partial = checked
+        .iter()
+        .filter_map(|f| {
+            let ex = excluded.get(&f.path).filter(|e| !e.is_empty())?;
+            Some((f.path.clone(), ex.iter().copied().collect()))
+        })
+        .collect();
+    GitAct::CommitOnly {
+        paths,
+        add,
+        partial,
+        push,
     }
 }
 
 /// The diff of `tab.diff`, with hunk buttons. Returns the git action of a clicked hunk button.
-fn diff_pane(ui: &mut Ui, tab: &mut RepoTab, actions: &[(HunkAction, String)]) -> Option<GitAct> {
+/// The names of a diff's two sides, as OpenGit's `sideLabel`.
+fn diff_labels(k: &DiffKey, local: bool) -> (String, String, Option<String>) {
+    let yours = tr!("diff.your_version");
+    match k {
+        DiffKey::Work { .. } => (
+            "HEAD".into(),
+            yours,
+            local.then(|| tr!("diff.working_copy")),
+        ),
+        DiffKey::Commit { hash, .. } => (format!("{}^", short(hash)), short(hash).to_owned(), None),
+        DiffKey::Stash(i) => (format!("stash@{{{i}}}^"), format!("stash@{{{i}}}"), None),
+        DiffKey::Range { from, to, .. } => (
+            short(from).to_owned(),
+            to.as_deref().map(|t| short(t).to_owned()).unwrap_or(yours),
+            None,
+        ),
+    }
+}
+
+/// `blocks`: the local change whose blocks get ">>" and check boxes.
+fn diff_pane(
+    ui: &mut Ui,
+    tab: &mut RepoTab,
+    actions: &[(HunkAction, String)],
+    blocks: Option<&FileEntry>,
+) -> Option<GitAct> {
     if tab.diff_key.is_some() {
         let id = format!("{:?}", tab.diff_key);
-        ui.add_space(2.0);
-        if crate::diff::toolbar(ui, &id)
+        let count = tab.diff.as_ref().map(|(_, d)| d.change_count());
+        if crate::diff::toolbar(ui, &id, count)
             && let Some(k) = tab.diff_key.clone()
         {
-            tab.show_diff(k);
+            tab.load_diff(k);
         }
-        ui.separator();
+        if let Some(k) = &tab.diff_key {
+            let (l, r, badge) = diff_labels(k, blocks.is_some());
+            crate::diff::labels(ui, &l, &r, badge.as_deref());
+        }
+        let y = ui.cursor().min.y;
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            y,
+            Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+        );
     }
     if let Some(e) = &tab.diff_err {
         empty_note(ui, e);
@@ -1539,9 +1164,32 @@ fn diff_pane(ui: &mut Ui, tab: &mut RepoTab, actions: &[(HunkAction, String)]) -
     } else {
         vec![]
     };
-    let (h, a) = diff::view(ui, id, d, &acts)?;
-    let patch = d.hunk_patch(raw, h)?;
-    Some(GitAct::Hunk { patch, action: a })
+    let excluded = blocks
+        .and_then(|f| tab.excluded_blocks.get(&f.path))
+        .cloned()
+        .unwrap_or_default();
+    let ctl = blocks.filter(|_| ws_keep).map(|f| diff::BlockCtl {
+        included: tab.checked(f),
+        excluded: &excluded,
+    });
+    match diff::view(ui, id, d, &acts, ctl.as_ref())? {
+        diff::ViewOut::Hunk(h, a) => {
+            let patch = d.hunk_patch(raw, h)?;
+            Some(GitAct::Hunk { patch, action: a })
+        }
+        diff::ViewOut::Revert(b) => {
+            let patch = d.blocks_patch(raw, &|k| k == b, false)?;
+            Some(GitAct::Hunk {
+                patch,
+                action: HunkAction::Discard,
+            })
+        }
+        diff::ViewOut::Toggle(key, all) => {
+            let path = blocks?.path.clone();
+            tab.toggle_block(&path, key, &all);
+            None
+        }
+    }
 }
 
 fn empty_note(ui: &mut Ui, text: &str) {
@@ -1579,162 +1227,140 @@ fn lane_color(i: usize, dark: bool) -> Color32 {
     if dark { D[i % 8] } else { L[i % 8] }
 }
 
-fn history_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
-    // read now, so the list has its size when it opens
-    tab.load_authors();
-    // filter bar
-    egui::Panel::top(("log_filter", &tab.id))
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
-        .show_separator_line(true)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let r = egui::TextEdit::singleline(&mut tab.log_filter)
-                    .hint_text(tr!("log.filter"))
-                    .desired_width(170.0)
-                    .show(ui);
-                w11ui::textinput::field(ui, &r, &tab.log_filter);
-                let mut reload = false;
-                if r.response.changed() {
-                    tab.log_typed = Some(std::time::Instant::now());
-                }
-                if r.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    tab.log_typed = None;
-                    reload = true;
-                }
-                if toggle(ui, &mut tab.log_regex, ".*", &tr!("log.regex")) {
-                    reload = !tab.log_filter.trim().is_empty();
-                }
-                if toggle(ui, &mut tab.log_case, "Aa", &tr!("log.match_case")) {
-                    reload = !tab.log_filter.trim().is_empty();
-                }
-                let current = tab
-                    .log_branch
-                    .clone()
-                    .unwrap_or_else(|| tr!("log.all_branches"));
-                let mut pick: Option<Option<String>> = None;
-                egui::ComboBox::from_id_salt(("log_branch", &tab.id))
-                    .selected_text(current)
-                    .width(130.0)
-                    .height(400.0)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(tab.log_branch.is_none(), tr!("log.all_branches"))
-                            .clicked()
-                        {
-                            pick = Some(None);
-                        }
-                        if let Some(h) = tab.refs.local().find(|b| b.head) {
-                            if ui
-                                .selectable_label(false, tr!("log.current", name = h.name))
-                                .clicked()
-                            {
-                                pick = Some(Some(h.name.clone()));
-                            }
-                        }
-                        ui.separator();
-                        for b in &tab.refs.branches {
-                            if ui
-                                .selectable_label(
-                                    tab.log_branch.as_deref() == Some(b.name.as_str()),
-                                    &b.name,
-                                )
-                                .clicked()
-                            {
-                                pick = Some(Some(b.name.clone()));
-                            }
-                        }
-                    });
-                if let Some(p) = pick {
-                    show_branch(tab, p);
-                }
-                reload |= author_filter(ui, tab);
-                reload |= date_filter(ui, tab);
-                reload |= path_filter(ui, tab, out);
-                reload |= view_options(ui, tab);
-                if reload {
-                    tab.load_log();
-                }
-                if tab.log_loading {
-                    ui.spinner();
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(12.0);
-                    let more = if tab.log.len() >= tab.log_limit {
-                        "+"
-                    } else {
-                        ""
-                    };
-                    ui.label(
-                        RichText::new(tr!("log.count", n = format!("{}{more}", tab.log.len())))
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                });
-            });
-        });
-    // details + diff at the bottom
-    let h = ui.available_height();
-    egui::Panel::bottom(("log_detail", &tab.id))
-        .resizable(true)
-        .default_size((h * 0.55).max(300.0))
-        .size_range(120.0..=(h - 100.0).max(200.0))
-        .frame(egui::Frame::new())
-        .show(ui, |ui| {
-            fill(ui);
-            commit_details(ui, tab, out)
-        });
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new())
-        .show(ui, |ui| commit_list(ui, tab, out));
-}
-
-/// A small on/off button, like the options of a search box.
+/// A small toggle inside a search field (".*", "Cc"), 20×20 as OpenGit's.
 fn toggle(ui: &mut Ui, on: &mut bool, text: &str, tip: &str) -> bool {
-    let r = ui
-        .add(
-            egui::Button::new(RichText::new(text).monospace())
-                .selected(*on)
-                .min_size(vec2(28.0, 0.0)),
-        )
-        .on_hover_text(tip);
+    let (rect, r) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+    let dark = ui.visuals().dark_mode;
+    if *on {
+        let fill = if dark {
+            Color32::from_rgb(0x2e, 0x4d, 0x89)
+        } else {
+            Color32::from_rgb(0xd0, 0xdf, 0xfe)
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    } else if r.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::monospace(11.0),
+        if *on {
+            ui.visuals().strong_text_color()
+        } else {
+            ui.visuals().text_color().gamma_multiply(0.85)
+        },
+    );
+    let r = r.on_hover_text(tip);
     if r.clicked() {
         *on = !*on;
     }
     r.clicked()
 }
 
-/// A drop-down whose list stays open while its checkboxes and fields are used.
+/// OpenGit's log filter button: 24 high; "User ⌄" when unset, "User: value ×" on the
+/// selected fill when set. Returns the button and whether × was clicked.
+pub fn filter_button(ui: &mut Ui, text: &str, active: bool) -> (egui::Response, bool) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
+    let tail = if active { 18.0 } else { 6.0 + 12.0 + 6.0 };
+    let w = (8.0 + g.size().x).min(220.0) + tail;
+    let (rect, r) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    let dark = ui.visuals().dark_mode;
+    if active {
+        let fill = if dark {
+            Color32::from_rgb(0x2e, 0x4d, 0x89)
+        } else {
+            Color32::from_rgb(0xd0, 0xdf, 0xfe)
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    } else if r.hovered() {
+        let hover = if dark {
+            Color32::from_white_alpha(23)
+        } else {
+            Color32::from_black_alpha(18)
+        };
+        ui.painter().rect_filled(rect, 4.0, hover);
+    }
+    let text_rect = Rect::from_min_max(
+        pos2(rect.min.x + 8.0, rect.min.y),
+        pos2(rect.max.x - tail, rect.max.y),
+    );
+    let fg = if active {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.painter().with_clip_rect(text_rect).galley(
+        pos2(text_rect.min.x, rect.center().y - g.size().y / 2.0),
+        g,
+        fg,
+    );
+    let icon_c = ui.visuals().text_color().gamma_multiply(0.85);
+    let mut cleared = false;
+    if active {
+        let xr = Rect::from_center_size(pos2(rect.max.x - 10.0, rect.center().y), vec2(14.0, 18.0));
+        let x = ui.interact(xr, r.id.with("clear"), Sense::click());
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(xr.center(), vec2(9.0, 9.0)),
+            Icon::Close,
+            if x.hovered() {
+                ui.visuals().strong_text_color()
+            } else {
+                icon_c
+            },
+        );
+        cleared = x.clicked();
+    } else {
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.max.x - 12.0, rect.center().y), vec2(11.0, 11.0)),
+            Icon::ChevronDown,
+            icon_c,
+        );
+    }
+    (r, cleared)
+}
+
+/// A filter's drop-down, which stays open while its checkboxes and fields are used.
+/// True when its × was clicked.
 fn filter_box(
     ui: &mut Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
     text: String,
     active: bool,
-    width: f32,
+    _width: f32,
     add: impl FnOnce(&mut Ui),
-) {
-    let mut t = RichText::new(text);
-    if active {
-        t = t.color(w11ui::style::accent(ui.visuals()));
-    }
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(t)
-        .width(width)
-        .height(420.0)
+) -> bool {
+    let (r, cleared) = filter_button(ui, &text, active);
+    egui::Popup::menu(&r)
+        .id(egui::Id::NULL.with(id))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, add);
+        .show(|ui| {
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, add);
+        });
+    cleared
 }
 
 fn author_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
     let mut changed = false;
     let text = match tab.log_authors.as_slice() {
-        [] => tr!("log.user_any"),
-        [one] => one.clone(),
-        many => tr!("log.users", n = many.len()),
+        [] => tr!("log.f_user"),
+        [one] => format!("{}: {one}", tr!("log.f_user")),
+        many => format!(
+            "{}: {}",
+            tr!("log.f_user"),
+            tr!("log.users", n = many.len())
+        ),
     };
     let active = !tab.log_authors.is_empty();
     let id = tab.id.clone();
-    filter_box(ui, ("log_user", &id), text, active, 105.0, |ui| {
+    let cleared = filter_box(ui, ("log_user", &id), text, active, 105.0, |ui| {
         ui.set_min_width(220.0);
         if ui
             .selectable_label(tab.log_authors.is_empty(), tr!("log.user_any"))
@@ -1763,6 +1389,10 @@ fn author_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
             }
         }
     });
+    if cleared {
+        tab.log_authors.clear();
+        changed = true;
+    }
     changed
 }
 
@@ -1776,12 +1406,14 @@ fn date_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
             ("", b) => tr!("log.date_to", d = b),
             (a, b) => format!("{a} – {b}"),
         }
+    } else if tab.log_dates == DateRange::Any {
+        tr!("log.f_date")
     } else {
-        tab.log_dates.label()
+        format!("{}: {}", tr!("log.f_date"), tab.log_dates.label())
     };
     let active = tab.log_dates != DateRange::Any;
     let id = tab.id.clone();
-    filter_box(ui, ("log_date", &id), text, active, 105.0, |ui| {
+    let cleared = filter_box(ui, ("log_date", &id), text, active, 105.0, |ui| {
         ui.set_min_width(220.0);
         for d in DateRange::ALL {
             if ui.selectable_label(tab.log_dates == d, d.label()).clicked() && tab.log_dates != d {
@@ -1817,19 +1449,23 @@ fn date_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
             });
         ui.label(RichText::new(tr!("log.date_hint")).small().color(weak));
     });
+    if cleared {
+        tab.log_dates = DateRange::Any;
+        changed = true;
+    }
     changed
 }
 
 fn path_filter(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) -> bool {
     let mut changed = false;
     let text = match &tab.log_path {
-        Some(p) => tr!("log.file_only", path = p),
-        None => tr!("log.path_any"),
+        Some(p) => format!("{}: {p}", tr!("log.f_paths")),
+        None => tr!("log.f_paths"),
     };
     let active = tab.log_path.is_some();
     let id = tab.id.clone();
     let field_id = ui.make_persistent_id(("log_path_text", &id));
-    filter_box(ui, ("log_path", &id), text, active, 115.0, |ui| {
+    let cleared = filter_box(ui, ("log_path", &id), text, active, 115.0, |ui| {
         ui.set_min_width(300.0);
         let mut v: String = ui
             .data(|d| d.get_temp(field_id))
@@ -1874,6 +1510,10 @@ fn path_filter(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) -> bool {
         });
         ui.data_mut(|d| d.insert_temp(field_id, v));
     });
+    if cleared {
+        tab.log_path = None;
+        changed = true;
+    }
     if changed {
         ui.data_mut(|d| d.remove::<String>(field_id));
     }
@@ -1881,16 +1521,26 @@ fn path_filter(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) -> bool {
 }
 
 /// Order and columns, remembered.
+/// The log's View Options (eye): order and columns. True when the order changed.
 fn view_options(ui: &mut Ui, tab: &RepoTab) -> bool {
+    let _ = tab;
     let mut o = crate::prefs::log_view();
     let before = o;
-    filter_box(
-        ui,
-        ("log_view", &tab.id),
-        tr!("log.view"),
-        false,
-        70.0,
-        |ui| {
+    let (rect, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    if r.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
+        Icon::Eye,
+        ui.visuals().text_color(),
+    );
+    let r = r.on_hover_text(tr!("log.view"));
+    egui::Popup::menu(&r)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
             ui.set_min_width(200.0);
             ui.label(
                 RichText::new(tr!("log.order"))
@@ -1908,8 +1558,7 @@ fn view_options(ui: &mut Ui, tab: &RepoTab) -> bool {
             ui.checkbox(&mut o.author, tr!("log.col_author"));
             ui.checkbox(&mut o.date, tr!("log.col_date"));
             ui.checkbox(&mut o.hash, tr!("log.col_hash"));
-        },
-    );
+        });
     if o != before {
         crate::prefs::set_log_view(o);
     }
@@ -2117,7 +1766,7 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 child: log
                     .iter()
                     .rev()
-                    .find(|x| x.parents.iter().any(|p| *p == c.hash))
+                    .find(|x| x.parents.contains(&c.hash))
                     .map(|x| x.hash.clone()),
                 other: [tab.sel_commit.clone(), sel2.clone()]
                     .into_iter()
@@ -2187,146 +1836,98 @@ pub struct MenuCommit {
     pub web: Option<&'static str>,
 }
 
+/// The menu of a commit in History, in the order of IntelliJ's Git log.
 fn commit_menu(ui: &mut Ui, m: &MenuCommit, cur: Option<&str>, out: &mut Vec<UiAct>) {
     let (hash, refs) = (m.hash.as_str(), m.refs.as_slice());
-    ctxmenu::begin(ui);
-    if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_hash"), "", true).clicked() {
-        out.push(UiAct::Copy(hash.to_owned()));
-        ui.close();
-    }
-    let (h, subject) = (hash.to_owned(), m.subject.clone());
-    patch_items(
-        ui,
-        |copy| UiAct::CommitPatch {
-            hash: h.clone(),
-            subject: subject.clone(),
-            copy,
-        },
-        out,
-    );
-    web_item(ui, m.web, WebTarget::Commit(hash.to_owned()), out);
-    ctxmenu::separator(ui);
-    if ctxmenu::item(ui, None, &tr!("menu.checkout_revision"), "", true).clicked() {
-        out.push(UiAct::Git(GitAct::CheckoutCommit(hash.to_owned())));
-        ui.close();
-    }
-    if ctxmenu::item(ui, Some(Icon::Plus), &tr!("menu.new_branch_here"), "", true).clicked() {
-        out.push(UiAct::NewBranch {
-            from: Some(hash.to_owned()),
-        });
-        ui.close();
-    }
-    if ctxmenu::item(ui, None, &tr!("menu.new_tag_here"), "", true).clicked() {
-        out.push(UiAct::NewTag {
-            at: hash.to_owned(),
-        });
-        ui.close();
-    }
-    ctxmenu::separator(ui);
     let on_head = refs.iter().any(|r| r.starts_with("HEAD"));
-    if ctxmenu::item(ui, None, &tr!("menu.cherry_pick"), "", !on_head).clicked() {
-        out.push(UiAct::Git(GitAct::CherryPick(hash.to_owned())));
-        ui.close();
-    }
-    if ctxmenu::item(ui, None, &tr!("menu.revert"), "", true).clicked() {
-        out.push(UiAct::Git(GitAct::Revert(hash.to_owned())));
-        ui.close();
-    }
-    ctxmenu::separator(ui);
-    // rewriting history (commits of the current branch)
-    let item = |ui: &mut Ui, label: String, act: UiAct, out: &mut Vec<UiAct>| {
-        if ctxmenu::item(ui, None, &label, "", cur.is_some()).clicked() {
-            out.push(act);
+    let act = |ui: &mut Ui,
+               out: &mut Vec<UiAct>,
+               icon: Option<Icon>,
+               label: String,
+               keys: &str,
+               on: bool,
+               a: UiAct| {
+        if ctxmenu::item(ui, icon, &label, keys, on).clicked() {
+            out.push(a);
             ui.close();
         }
     };
-    item(ui, tr!("menu.reword"), UiAct::Reword(hash.to_owned()), out);
-    item(
+    ctxmenu::begin(ui);
+    // copy, patch, cherry-pick
+    act(
         ui,
-        tr!("menu.fixup"),
-        UiAct::Fixup {
-            hash: hash.to_owned(),
-            squash: false,
-        },
         out,
+        Some(Icon::Copy),
+        tr!("menu.copy_hash"),
+        "",
+        true,
+        UiAct::Copy(hash.to_owned()),
     );
-    item(
+    let patch = |copy| UiAct::CommitPatch {
+        hash: hash.to_owned(),
+        subject: m.subject.clone(),
+        copy,
+    };
+    act(
         ui,
-        tr!("menu.squash_into"),
-        UiAct::Fixup {
-            hash: hash.to_owned(),
-            squash: true,
-        },
         out,
+        None,
+        tr!("menu.create_patch_here"),
+        "",
+        true,
+        patch(false),
     );
-    item(
+    act(ui, out, None, tr!("menu.copy_patch"), "", true, patch(true));
+    act(
         ui,
-        tr!("menu.drop_commit"),
-        UiAct::Git(GitAct::RewriteOne {
-            hash: hash.to_owned(),
-            action: crate::rewrite::Action::Drop,
-            message: None,
-        }),
         out,
-    );
-    item(
-        ui,
-        tr!("menu.rebase_from"),
-        UiAct::RebaseFrom(hash.to_owned()),
-        out,
-    );
-    item(
-        ui,
-        tr!("menu.push_up_to"),
-        UiAct::Git(GitAct::PushUpTo(hash.to_owned())),
-        out,
+        None,
+        tr!("menu.cherry_pick"),
+        "",
+        !on_head,
+        UiAct::Git(GitAct::CherryPick(hash.to_owned())),
     );
     ctxmenu::separator(ui);
-    // comparing
-    if ctxmenu::item(
+    // checkout and compare
+    act(
         ui,
+        out,
         None,
-        &tr!("menu.compare_versions"),
-        if m.other.is_some() { "" } else { "Ctrl+click" },
-        m.other.is_some(),
-    )
-    .clicked()
-        && let Some(o) = &m.other
-    {
-        out.push(UiAct::Compare {
-            from: o.clone(),
-            to: Some(hash.to_owned()),
-            path: None,
-        });
-        ui.close();
-    }
-    if ctxmenu::item(ui, None, &tr!("menu.diff_worktree"), "", true).clicked() {
-        out.push(UiAct::Compare {
+        tr!("menu.checkout_revision_n", hash = short(hash)),
+        "",
+        true,
+        UiAct::Git(GitAct::CheckoutCommit(hash.to_owned())),
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.compare_local"),
+        "",
+        true,
+        UiAct::Compare {
             from: hash.to_owned(),
             to: None,
             path: None,
-        });
-        ui.close();
-    }
+        },
+    );
+    let other = m.other.clone();
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.compare_versions"),
+        if other.is_some() { "" } else { "Ctrl+click" },
+        other.is_some(),
+        UiAct::Compare {
+            from: other.unwrap_or_default(),
+            to: Some(hash.to_owned()),
+            path: None,
+        },
+    );
     ctxmenu::separator(ui);
-    if ctxmenu::item(ui, None, &tr!("menu.go_parent"), "", m.parent.is_some()).clicked()
-        && let Some(p) = &m.parent
-    {
-        out.push(UiAct::GoTo(p.clone()));
-        ui.close();
-    }
-    if ctxmenu::item(ui, None, &tr!("menu.go_child"), "", m.child.is_some()).clicked()
-        && let Some(c) = &m.child
-    {
-        out.push(UiAct::GoTo(c.clone()));
-        ui.close();
-    }
-    if ctxmenu::item(ui, None, &tr!("menu.go_to"), "Ctrl+G", true).clicked() {
-        out.push(UiAct::GoToPrompt);
-        ui.close();
-    }
+    // reset, revert, undo
     if let Some(b) = cur {
-        ctxmenu::separator(ui);
         ctxmenu::submenu(ui, None, &tr!("menu.reset_to", name = b), |ui| {
             ctxmenu::begin(ui);
             for (mode, label) in [
@@ -2344,186 +1945,352 @@ fn commit_menu(ui: &mut Ui, m: &MenuCommit, cur: Option<&str>, out: &mut Vec<UiA
             }
         });
     }
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.revert"),
+        "",
+        true,
+        UiAct::Git(GitAct::Revert(hash.to_owned())),
+    );
+    if on_head && m.parent.is_some() {
+        act(
+            ui,
+            out,
+            None,
+            tr!("menu.undo_commit"),
+            "",
+            cur.is_some(),
+            UiAct::Git(GitAct::Reset {
+                to: "HEAD~1".into(),
+                mode: ResetMode::Soft,
+            }),
+        );
+    }
+    ctxmenu::separator(ui);
+    // rewriting history (commits of the current branch)
+    let mine = cur.is_some();
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.reword"),
+        "",
+        mine,
+        UiAct::Reword(hash.to_owned()),
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.fixup"),
+        "",
+        mine,
+        UiAct::Fixup {
+            hash: hash.to_owned(),
+            squash: false,
+        },
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.squash_into"),
+        "",
+        mine,
+        UiAct::Fixup {
+            hash: hash.to_owned(),
+            squash: true,
+        },
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.drop_commit"),
+        "",
+        mine,
+        UiAct::Git(GitAct::RewriteOne {
+            hash: hash.to_owned(),
+            action: crate::rewrite::Action::Drop,
+            message: None,
+        }),
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.rebase_from"),
+        "",
+        mine,
+        UiAct::RebaseFrom(hash.to_owned()),
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.push_up_to"),
+        "",
+        mine,
+        UiAct::Git(GitAct::PushUpTo(hash.to_owned())),
+    );
+    ctxmenu::separator(ui);
+    // new branch, tag
+    act(
+        ui,
+        out,
+        Some(Icon::Plus),
+        tr!("menu.new_branch_here"),
+        "",
+        true,
+        UiAct::NewBranch {
+            from: Some(hash.to_owned()),
+        },
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.new_tag_here"),
+        "",
+        true,
+        UiAct::NewTag {
+            at: hash.to_owned(),
+        },
+    );
+    ctxmenu::separator(ui);
+    // moving around
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.go_child"),
+        "",
+        m.child.is_some(),
+        UiAct::GoTo(m.child.clone().unwrap_or_default()),
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.go_parent"),
+        "",
+        m.parent.is_some(),
+        UiAct::GoTo(m.parent.clone().unwrap_or_default()),
+    );
+    act(
+        ui,
+        out,
+        None,
+        tr!("menu.go_to"),
+        "Ctrl+G",
+        true,
+        UiAct::GoToPrompt,
+    );
+    if m.web.is_some() {
+        ctxmenu::separator(ui);
+        web_item(ui, m.web, WebTarget::Commit(hash.to_owned()), out);
+    }
 }
 
-fn commit_details(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
-    let web_host = tab.web().map(|w| w.host.name());
-    let Some(d) = tab.detail.clone() else {
-        empty_note(
-            ui,
-            &if tab.sel_commit.is_some() {
-                tr!("changes.loading")
-            } else {
-                tr!("log.pick")
-            },
-        );
-        return;
-    };
-    let mut pick: Option<usize> = None;
-    egui::Panel::left(("detail_files", &tab.id))
-        .resizable(true)
-        .default_size(340.0)
-        .size_range(200.0..=700.0)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
-        .show(ui, |ui| {
-            fill(ui);
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    let mut lines = d.message.lines();
-                    ui.add(
-                        egui::Label::new(RichText::new(lines.next().unwrap_or("")).strong()).wrap(),
-                    );
-                    let rest: String = lines.collect::<Vec<_>>().join("\n");
-                    if !rest.trim().is_empty() {
-                        ui.add(egui::Label::new(rest.trim()).wrap());
-                    }
-                    ui.add_space(4.0);
-                    let weak = ui.visuals().weak_text_color();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .link(RichText::new(short(&d.hash)).monospace())
-                            .on_hover_text(tr!("menu.copy_hash"))
-                            .clicked()
-                        {
-                            out.push(UiAct::Copy(d.hash.clone()));
-                        }
-                        ui.label(
-                            RichText::new(format!("{} <{}>", d.author, d.email))
-                                .small()
-                                .color(weak),
-                        );
-                    });
-                    ui.label(
-                        RichText::new(tr!("log.authored", when = format_time(d.time)))
-                            .small()
-                            .color(weak),
-                    );
-                    if d.ctime != d.time || !d.committer.starts_with(&d.author) {
-                        ui.label(
-                            RichText::new(tr!(
-                                "log.committed",
-                                who = d.committer,
-                                when = format_time(d.ctime)
-                            ))
-                            .small()
-                            .color(weak),
-                        );
-                    }
-                    if d.parents.len() > 1 {
-                        ui.label(
-                            RichText::new(tr!(
-                                "log.merge",
-                                parents = d
-                                    .parents
-                                    .iter()
-                                    .map(|p| short(p))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ))
-                            .small()
-                            .color(weak),
-                        );
-                    }
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(tr!("log.files", n = d.files.len()))
-                            .small()
-                            .strong()
-                            .color(weak),
-                    );
-                    for (i, c) in d.files.iter().enumerate() {
-                        let (r, _) = file_row(
-                            ui,
-                            &c.path,
-                            c.orig.as_deref(),
-                            c.status,
-                            tab.sel_change == Some(i),
-                            None,
-                        );
-                        if r.clicked() {
-                            pick = Some(i);
-                        }
-                        let full = tab.root.join(&c.path);
-                        r.context_menu(|ui| {
-                            ctxmenu::begin(ui);
-                            let now = (c.status != 'D').then(|| d.hash.clone());
-                            let before = (c.status != 'A' && !d.parents.is_empty()).then(|| {
-                                (
-                                    format!("{}^", d.hash),
-                                    c.orig.clone().unwrap_or_else(|| c.path.clone()),
-                                )
-                            });
-                            get_file_items(ui, tab, &c.path, now, before, out);
-                            ctxmenu::separator(ui);
-                            if ctxmenu::item(ui, None, &tr!("menu.file_history"), "", true)
-                                .clicked()
-                            {
-                                out.push(UiAct::FileHistory(Some(c.path.clone())));
-                                ui.close();
-                            }
-                            if c.status != 'D' {
-                                web_item(
-                                    ui,
-                                    web_host,
-                                    WebTarget::File {
-                                        rev: d.hash.clone(),
-                                        path: c.path.clone(),
-                                    },
-                                    out,
-                                );
-                            }
-                            if ctxmenu::item(ui, None, &tr!("menu.compare_local"), "", true)
-                                .clicked()
-                            {
-                                out.push(UiAct::Compare {
-                                    from: d.hash.clone(),
-                                    to: None,
-                                    path: Some(c.path.clone()),
-                                });
-                                ui.close();
-                            }
-                            if ctxmenu::item(ui, None, &tr!("menu.blame_at"), "", c.status != 'D')
-                                .clicked()
-                            {
-                                out.push(UiAct::Blame {
-                                    rev: Some(d.hash.clone()),
-                                    path: c.path.clone(),
-                                });
-                                ui.close();
-                            }
-                            ctxmenu::separator(ui);
-                            if ctxmenu::item(
-                                ui,
-                                Some(Icon::Open),
-                                &tr!("menu.open"),
-                                "",
-                                full.exists(),
-                            )
-                            .clicked()
-                            {
-                                out.push(UiAct::Open(full.clone()));
-                                ui.close();
-                            }
-                            if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_path"), "", true)
-                                .clicked()
-                            {
-                                out.push(UiAct::Copy(c.path.clone()));
-                                ui.close();
-                            }
-                        });
-                    }
-                });
-        });
-    if let Some(i) = pick {
-        reshow_change(tab, i);
+/// Paths grouped by folder, the files at the top level first: (folder, indices).
+fn dir_groups(paths: &[&str]) -> Vec<(String, Vec<usize>)> {
+    let mut m: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    for (i, p) in paths.iter().enumerate() {
+        let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        m.entry(dir.to_owned()).or_default().push(i);
     }
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new())
-        .show(ui, |ui| {
-            diff_pane(ui, tab, &[]);
+    for v in m.values_mut() {
+        v.sort_by_key(|&i| paths[i].rsplit('/').next().unwrap_or("").to_lowercase());
+    }
+    m.into_iter().collect()
+}
+
+/// A check box drawn in `r`: checked, not checked, or some (None).
+fn paint_check(ui: &Ui, r: Rect, state: Option<bool>, hovered: bool) {
+    let v = ui.visuals();
+    let accent = w11ui::style::accent(v);
+    match state {
+        Some(false) => {
+            let stroke = if hovered {
+                v.widgets.hovered.fg_stroke.color
+            } else {
+                v.weak_text_color()
+            };
+            ui.painter()
+                .rect_stroke(r, 3.0, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+        }
+        Some(true) => {
+            ui.painter().rect_filled(r, 3.0, accent);
+            icons::paint(ui.painter(), r.shrink(2.0), Icon::Check, Color32::WHITE);
+        }
+        None => {
+            ui.painter().rect_filled(r, 3.0, accent);
+            ui.painter().hline(
+                r.x_range().shrink(3.5),
+                r.center().y,
+                Stroke::new(1.6, Color32::WHITE),
+            );
+        }
+    }
+}
+
+/// The commit's message, hash, author, dates and parents.
+fn commit_info(ui: &mut Ui, d: &crate::git::CommitDetail, out: &mut Vec<UiAct>) {
+    // OpenGit's message box: subject, body, then "hash author <email> on date"
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut lines = d.message.trim_end().lines();
+    ui.add(
+        egui::Label::new(
+            RichText::new(lines.next().unwrap_or(""))
+                .strong()
+                .color(ui.visuals().strong_text_color()),
+        )
+        .wrap(),
+    );
+    let rest: String = lines.collect::<Vec<_>>().join("\n");
+    if !rest.trim().is_empty() {
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(rest.trim_start_matches('\n')).wrap());
+    }
+    ui.add_space(10.0);
+    let weak = ui.visuals().weak_text_color();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if ui
+            .link(RichText::new(short(&d.hash)).monospace())
+            .on_hover_text(tr!("log.copy_revision"))
+            .clicked()
+        {
+            out.push(UiAct::Copy(d.hash.clone()));
+        }
+        ui.label(
+            RichText::new(format!(
+                " {} <{}> {}",
+                d.author,
+                d.email,
+                tr!("log.on_date", when = format_time(d.time))
+            ))
+            .color(weak),
+        );
+    });
+    if d.ctime != d.time || !d.committer.starts_with(&d.author) {
+        ui.label(
+            RichText::new(tr!(
+                "log.committed",
+                who = d.committer,
+                when = format_time(d.ctime)
+            ))
+            .color(weak),
+        );
+    }
+    if d.parents.len() > 1 {
+        ui.label(
+            RichText::new(tr!(
+                "log.merge",
+                parents = d
+                    .parents
+                    .iter()
+                    .map(|p| short(p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+            .color(weak),
+        );
+    }
+}
+
+/// The menu of a file changed by a commit, in OpenGit's order (IntelliJ's changes browser):
+/// Show Diff, Compare with Local, Compare Before with Local | Jump to Source | Revert
+/// Selected Changes, Get from Revision | Show History; then Annotate, Copy Path, web.
+fn commit_file_menu(
+    ui: &mut Ui,
+    tab: &RepoTab,
+    d: &crate::git::CommitDetail,
+    i: usize,
+    web_host: Option<&str>,
+    open_diff: &mut bool,
+    out: &mut Vec<UiAct>,
+) {
+    let c = &d.files[i];
+    let full = tab.root.join(&c.path);
+    let idle = tab.busy.is_none();
+    ctxmenu::begin(ui);
+    if ctxmenu::item(ui, None, &tr!("menu.show_diff"), "Ctrl+D", true).clicked() {
+        *open_diff = true;
+        ui.close();
+    }
+    if ctxmenu::item(ui, None, &tr!("menu.compare_local"), "", c.status != 'D').clicked() {
+        out.push(UiAct::Compare {
+            from: d.hash.clone(),
+            to: None,
+            path: Some(c.path.clone()),
         });
+        ui.close();
+    }
+    let has_before = c.status != 'A' && !d.parents.is_empty();
+    if ctxmenu::item(ui, None, &tr!("menu.compare_before_local"), "", has_before).clicked() {
+        out.push(UiAct::Compare {
+            from: format!("{}^", d.hash),
+            to: None,
+            path: Some(c.orig.clone().unwrap_or_else(|| c.path.clone())),
+        });
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+    if ctxmenu::item(
+        ui,
+        Some(Icon::Open),
+        &tr!("menu.jump_to_source"),
+        "F4",
+        full.exists(),
+    )
+    .clicked()
+    {
+        out.push(UiAct::Open(full.clone()));
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+    if ctxmenu::item(ui, None, &tr!("menu.revert_changes"), "", idle).clicked() {
+        let mut paths = vec![c.path.clone()];
+        paths.extend(c.orig.clone());
+        out.push(UiAct::Git(GitAct::RevertChanges {
+            hash: d.hash.clone(),
+            paths,
+        }));
+        ui.close();
+    }
+    let now = (c.status != 'D').then(|| d.hash.clone());
+    get_file_items(ui, tab, &c.path, now, None, out);
+    ctxmenu::separator(ui);
+    if ctxmenu::item(ui, None, &tr!("menu.show_history"), "", true).clicked() {
+        out.push(UiAct::FileHistory(Some(c.path.clone())));
+        ui.close();
+    }
+    if ctxmenu::item(ui, None, &tr!("menu.blame_at"), "", c.status != 'D').clicked() {
+        out.push(UiAct::Blame {
+            rev: Some(d.hash.clone()),
+            path: c.path.clone(),
+        });
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+    if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_path"), "", true).clicked() {
+        out.push(UiAct::Copy(c.path.clone()));
+        ui.close();
+    }
+    if c.status != 'D' {
+        web_item(
+            ui,
+            web_host,
+            WebTarget::File {
+                rev: d.hash.clone(),
+                path: c.path.clone(),
+            },
+            out,
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2568,198 +2335,8 @@ fn compare_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             if tab.compare.as_ref().is_some_and(|c| c.sel.is_none()) {
                 empty_note(ui, &tr!("compare.pick"));
             } else {
-                diff_pane(ui, tab, &[]);
+                diff_pane(ui, tab, &[], None);
             }
-        });
-}
-
-// ---------------------------------------------------------------------------------------------
-// Stashes
-
-fn stashes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
-    let stashes = tab.refs.stashes.clone();
-    let mut pick = None;
-    egui::Panel::left(("stash_list", &tab.id))
-        .resizable(true)
-        .default_size(340.0)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 6)))
-        .show(ui, |ui| {
-            fill(ui);
-            if ui
-                .add_enabled(tab.busy.is_none(), egui::Button::new(tr!("stash.new")))
-                .clicked()
-            {
-                out.push(UiAct::Stash);
-            }
-            ui.add_space(6.0);
-            if stashes.is_empty() {
-                empty_note(ui, &tr!("stash.none"));
-            }
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for s in &stashes {
-                        let selected = tab.sel_stash == Some(s.index);
-                        let (rect, resp) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-                        let v = ui.style().interact_selectable(&resp, selected);
-                        if selected || resp.hovered() {
-                            ui.painter().rect_filled(rect, 4.0, v.weak_bg_fill);
-                        }
-                        let p = ui.painter().with_clip_rect(rect.shrink(4.0));
-                        gicons::paint(
-                            &p,
-                            Rect::from_center_size(
-                                pos2(rect.min.x + 16.0, rect.center().y),
-                                vec2(16.0, 16.0),
-                            ),
-                            G::Stash,
-                            gicons::accent(ui, G::Stash),
-                        );
-                        p.text(
-                            pos2(rect.min.x + 34.0, rect.min.y + 13.0),
-                            egui::Align2::LEFT_CENTER,
-                            &s.message,
-                            egui::TextStyle::Body.resolve(ui.style()),
-                            ui.visuals().text_color(),
-                        );
-                        p.text(
-                            pos2(rect.min.x + 34.0, rect.min.y + 30.0),
-                            egui::Align2::LEFT_CENTER,
-                            format!("stash@{{{}}} · {}", s.index, format_time(s.time)),
-                            egui::TextStyle::Small.resolve(ui.style()),
-                            ui.visuals().weak_text_color(),
-                        );
-                        if resp.clicked() {
-                            pick = Some(s.index);
-                        }
-                        let i = s.index;
-                        resp.context_menu(|ui| {
-                            ctxmenu::begin(ui);
-                            if ctxmenu::item(ui, None, &tr!("stash.apply"), "", true).clicked() {
-                                out.push(UiAct::Git(GitAct::StashApply {
-                                    index: i,
-                                    pop: false,
-                                }));
-                                ui.close();
-                            }
-                            if ctxmenu::item(ui, None, &tr!("stash.pop"), "", true).clicked() {
-                                out.push(UiAct::Git(GitAct::StashApply {
-                                    index: i,
-                                    pop: true,
-                                }));
-                                ui.close();
-                            }
-                            if ctxmenu::item(ui, Some(Icon::Plus), &tr!("stash.branch"), "", true)
-                                .clicked()
-                            {
-                                out.push(UiAct::StashBranch(i));
-                                ui.close();
-                            }
-                            ctxmenu::separator(ui);
-                            if ctxmenu::item(ui, Some(Icon::Delete), &tr!("stash.drop"), "", true)
-                                .clicked()
-                            {
-                                out.push(UiAct::Git(GitAct::StashDrop(i)));
-                                ui.close();
-                            }
-                        });
-                    }
-                });
-        });
-    if let Some(i) = pick {
-        tab.select_stash(i);
-    }
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new())
-        .show(ui, |ui| {
-            let Some(i) = tab.sel_stash else {
-                if !stashes.is_empty() {
-                    empty_note(ui, &tr!("stash.pick"));
-                }
-                return;
-            };
-            header(ui, &format!("stash@{{{i}}}"), |ui| {
-                ui.add_enabled_ui(tab.busy.is_none(), |ui| {
-                    if ui.button(tr!("stash.drop")).clicked() {
-                        out.push(UiAct::Git(GitAct::StashDrop(i)));
-                    }
-                    if ui.button(tr!("stash.pop")).clicked() {
-                        out.push(UiAct::Git(GitAct::StashApply {
-                            index: i,
-                            pop: true,
-                        }));
-                    }
-                    if ui.button(tr!("stash.apply")).clicked() {
-                        out.push(UiAct::Git(GitAct::StashApply {
-                            index: i,
-                            pop: false,
-                        }));
-                    }
-                });
-            });
-            ui.separator();
-            let mut pick: Option<Option<usize>> = None;
-            egui::Panel::left(("stash_files", &tab.id))
-                .resizable(true)
-                .default_size(260.0)
-                .size_range(160.0..=600.0)
-                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
-                .show(ui, |ui| {
-                    fill(ui);
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            let all = ui.selectable_label(
-                                tab.sel_stash_file.is_none(),
-                                tr!("stash.all_files", n = tab.stash_files.len()),
-                            );
-                            if all.clicked() {
-                                pick = Some(None);
-                            }
-                            ui.add_space(4.0);
-                            for (k, (c, rev)) in tab.stash_files.iter().enumerate() {
-                                let (r, _) = file_row(
-                                    ui,
-                                    &c.path,
-                                    c.orig.as_deref(),
-                                    c.status,
-                                    tab.sel_stash_file == Some(k),
-                                    None,
-                                );
-                                if r.clicked() {
-                                    pick = Some(Some(k));
-                                }
-                                r.context_menu(|ui| {
-                                    ctxmenu::begin(ui);
-                                    let now = (c.status != 'D').then(|| rev.clone());
-                                    get_file_items(ui, tab, &c.path, now, None, out);
-                                    ctxmenu::separator(ui);
-                                    if ctxmenu::item(
-                                        ui,
-                                        Some(Icon::Copy),
-                                        &tr!("menu.copy_path"),
-                                        "",
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        out.push(UiAct::Copy(c.path.clone()));
-                                        ui.close();
-                                    }
-                                });
-                            }
-                        });
-                });
-            if let Some(p) = pick {
-                tab.select_stash_file(p);
-            }
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new())
-                .show(ui, |ui| {
-                    diff_pane(ui, tab, &[]);
-                });
         });
 }
 

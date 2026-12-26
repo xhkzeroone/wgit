@@ -30,7 +30,12 @@ pub fn from_changes(root: &Path, files: &[(String, bool)]) -> Result<String, Str
         args.push(if has_head { "HEAD" } else { "--cached" });
         args.push("--");
         args.extend(&tracked);
-        out.push_str(&git::git(root, &args)?);
+        let diff = git::git(root, &args)?;
+        if !diff.is_empty() {
+            // `git` trims the output: put back the newline the patch ends with
+            out.push_str(&diff);
+            out.push('\n');
+        }
     }
     for (path, _) in files.iter().filter(|f| f.1) {
         // `--no-index` exits with 1 when the files differ, which they always do here
@@ -137,5 +142,48 @@ mod tests {
             "From abc Mon Sep 17 00:00:00 2001\nFrom: A <a@b>\nSubject: [PATCH] x\n"
         ));
         assert!(!is_mail("diff --git a/x b/x\n"));
+    }
+
+    /// A patch of local changes, tracked and new files, applies again (ends with its newline).
+    #[test]
+    fn changes_patch_applies() {
+        use std::process::Command;
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-repos/patch");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let git = |a: &[&str]| {
+            let o = Command::new("git")
+                .args(a)
+                .current_dir(&d)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "{a:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(d.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "a",
+        ]);
+        std::fs::write(d.join("a.txt"), "one\ntwo changed\n").unwrap();
+        std::fs::write(d.join("new.txt"), "new\n").unwrap();
+        for files in [
+            vec![("a.txt".to_owned(), false)],
+            vec![("a.txt".to_owned(), false), ("new.txt".to_owned(), true)],
+        ] {
+            let p = from_changes(&d, &files).unwrap();
+            let o = git::run(&d, &["apply", "--check", "-R", "-"], Some(p.as_bytes()));
+            assert!(o.ok, "{files:?}: {}", o.stderr);
+        }
     }
 }

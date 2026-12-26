@@ -3,7 +3,10 @@
 A Windows 11 style Git client for Linux (KDE Plasma 6, Wayland first), written in Rust with
 [egui](https://github.com/emilk/egui) on top of [w11ui](https://github.com/xhkzeroone/w11ui).
 **Every repository is a tab** in the title bar, like the tabs of File Explorer, Notepad and
-Terminal on Windows 11. Its Git features follow [OpenGit](https://github.com/mhung59/opengit).
+Terminal on Windows 11. Inside a tab the layout and Git features follow
+[OpenGit](https://github.com/mhung59/opengit), that is IntelliJ's Git tooling: a stripe of tool
+window buttons, the Commit window on the left, diffs in the editor area, the Git window (Log,
+Console, Worktrees) at the bottom and a status bar; every divider can be dragged.
 
 | Changes, side-by-side diff with changed words marked | History graph and commit details |
 |---|---|
@@ -19,9 +22,13 @@ Terminal on Windows 11. Its Git features follow [OpenGit](https://github.com/mhu
 
 - Repository tabs in the title bar; drag a tab out to its own window, or onto another WGit
   window to merge it there. The tabs of the last session open again at start.
-- **Changes**: staged / unstaged / untracked / conflicted files, stage and unstage files or single
-  hunks, discard files or hunks, commit (amend, sign-off, skip hooks), commit and push.
-- **History**: commit graph of all branches (or one branch, remote branch or tag), filtered by
+- **Commit window** (Alt+0): Merge Conflicts, Changes and Unversioned Files with check boxes,
+  grouped by directory or not; the checked files are committed, as in IntelliJ (no staging
+  area to manage). In a file's diff each changed block has a check box (**commit single
+  blocks**) and a ">>" to roll that block back. Amend, sign-off, skip hooks, commit and push.
+  The Stash tab next to it.
+- **Log** (Alt+9): branches | filters and commits | the selected commit's files (grouped by
+  directory, a click shows the diff, Revert Selected Changes) and message. Commit graph of all branches (or one branch, remote branch or tag), filtered by
   Git itself, not only among the commits loaded: users (several at once), date (last 24 hours,
   7 days, 30 days, year, or a range), file or folder, message or hash (regular expression and
   match case); topological or commit date order; author, date and hash columns shown or hidden

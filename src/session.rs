@@ -38,10 +38,10 @@ fn save(s: &State) {
         let _ = std::fs::create_dir_all(d);
     }
     let tmp = f.with_extension("json.tmp");
-    if let Ok(b) = serde_json::to_vec_pretty(s) {
-        if std::fs::write(&tmp, b).is_ok() {
-            let _ = std::fs::rename(&tmp, &f);
-        }
+    if let Ok(b) = serde_json::to_vec_pretty(s)
+        && std::fs::write(&tmp, b).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &f);
     }
 }
 

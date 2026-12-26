@@ -19,6 +19,18 @@ welcome:
   open_here: Open
   forget: Remove from this list
 menu:
+  revert_changes: "Revert Selected Changes"
+  compare_before_local: "Compare Before with Local"
+  show_history: "Show History"
+  resolve_conflicts: "Resolve Conflicts…"
+  jump_to_source: "Jump to Source"
+  annotate: "Annotate with Git Blame"
+  add_to_gitignore: "Add to .gitignore"
+  create_patch_local: "Create patch from local changes…"
+  add_to_git: "Add to Git"
+  rollback: "Rollback…"
+  show_diff: "Show diff"
+  checkout_revision_n: "Checkout revision '%{hash}'"
   worktrees: "Worktrees…"
   remotes: "Remotes…"
   open_web: "Open on %{host}"
@@ -55,7 +67,6 @@ menu:
   commit: Commit…
   about: About WGit
   checkout: Checkout
-  checkout_revision: Checkout this revision
   new_branch_from: "New branch from %{name}…"
   new_branch_here: New branch here…
   new_tag_here: New tag here…
@@ -73,11 +84,8 @@ menu:
   reset_to: "Reset %{name} to here"
   stage: Stage
   unstage: Unstage
-  discard: Discard changes…
   delete_file: Delete file…
-  open: Open
   show_in_folder: Show in folder
-  ignore: Add to .gitignore
   accept_ours: Accept ours
   accept_theirs: Accept theirs
   mark_resolved: Mark as resolved
@@ -95,10 +103,9 @@ menu:
   terminal: Open a terminal here
   get_file: Get this version of the file
   get_file_before: Get the version before this commit
-  file_history: Show history of this file
-  blame: Blame (who changed each line)
   blame_at: Blame at this commit
 bar:
+  update_project: "Update Project…"
   branch_tip: Branches
   fetch: Fetch
   fetch_tip: Fetch from all remotes
@@ -115,6 +122,23 @@ bar:
   refresh: Refresh (F5)
   terminal: Open a terminal here (Ctrl+Alt+T)
 branch:
+  remote_node: "Remote"
+  update_selected: "Update Selected"
+  update_project: "Update Project…"
+  tags: "Tags"
+  push: "Push…"
+  navigate: "Navigate Log to Selected Branch"
+  head_current: "HEAD (Current Branch)"
+  delete: "Delete Branch"
+  current_tag: "current"
+  commit: "Commit…"
+  branch_or_tag: "Branch or tag"
+  none_found: "No branch matches."
+  local: "Local"
+  checkout_rev_text: "A tag, a commit hash or any revision Git understands (HEAD~2). It is checked out without a branch."
+  checkout_rev_title: "Checkout tag or revision"
+  checkout_rev: "Checkout tag or revision…"
+  search: "Search for branches and actions"
   new: New branch…
   remote: Remote branches
   detached: detached
@@ -126,46 +150,40 @@ banner:
   skip: Skip
   dismiss: Dismiss
   console: Console
-view:
-  changes: Changes
-  history: History
-  stashes: Stashes
-  console: Console
-side:
-  branches: BRANCHES
-  remote: REMOTE BRANCHES
-  tags: TAGS
-  current: "%{name} (current branch)"
-  tracks: "Tracks %{name}"
 changes:
-  conflicts: CONFLICTS
-  staged: STAGED
-  changes: CHANGES
+  no_changes: "No local changes"
+  from: "from %{path}"
+  conflicts_node: "Merge Conflicts"
+  changes_node: "Changes"
+  unversioned: "Unversioned Files"
+  rollback_checked: "Rollback the checked files"
   stage_all: Stage all
   unstage_all: Unstage all
-  discard_all: Discard all changes…
-  clean: Nothing to commit, the working tree is clean.
-  pick: Select a file to see its changes.
   loading: Loading…
-  staged_tag: staged
-  unstaged_tag: not staged
 commit:
-  hint: Commit message
-  hint_amend: Message of the amended commit
+  options: "Commit Options"
+  message: "Commit Message"
+  commit_push: "Commit and Push…"
+  amend_push: "Amend and Push…"
+  amend_commit: "Amend Commit"
+  commit: "Commit"
   amend: Amend
   signoff: Sign-off
   hooks: Run hooks
   hooks_tip: Run the pre-commit and commit-msg hooks (off = --no-verify)
-  commit_n: "Commit %{n} staged"
-  commit_all: Commit all
-  amend_button: Amend commit
-  and_push: Commit and push
   as: "As %{who}"
 hunk:
-  stage: Stage hunk
-  unstage: Unstage hunk
-  discard: Discard hunk
+  rollback: "Rollback"
 diff:
+  working_copy: "working copy"
+  your_version: "Your version"
+  revert_block: "Revert this change (take the last commit's lines)"
+  include: "Include in commit"
+  n_unchanged: "%{n} unchanged lines"
+  one_unchanged: "1 unchanged line"
+  n_differences: "%{n} differences"
+  one_difference: "1 difference"
+  local: "local"
   ws_trim: "Trim whitespace at line ends"
   ws_keep: "Do not ignore whitespace"
   ws_ignore: "Ignore whitespace"
@@ -177,6 +195,20 @@ diff:
   empty: No differences.
   binary: Binary file.
 log:
+  renamed_from: "renamed from %{name}"
+  diff_preview: "Show Diff Preview"
+  on_date: "on %{when}"
+  copy_revision: "Copy revision number"
+  text_or_hash: "Text or hash"
+  show_branches: "Show Branches"
+  hide_branches: "Hide Branches"
+  go_to: "Go to Hash/Branch/Tag"
+  f_user: "User"
+  f_paths: "Paths"
+  f_date: "Date"
+  f_branch: "Branch"
+  one_file: "1 file"
+  n_files: "%{n} files"
   view: "View"
   users: "%{n} users"
   user_any: "All users"
@@ -186,7 +218,6 @@ log:
   pick_folder: "Choose folder…"
   pick_file: "Choose file…"
   path_text: "File or folder, from the repository root:"
-  path_any: "All files"
   order_topo: "Topological (branches together)"
   order_date: "By commit date"
   order: "Order"
@@ -205,23 +236,14 @@ log:
   col_date: "Date"
   col_author: "Author"
   apply: "Apply"
-  file_only: "File: %{path}"
   all_files: Show all files
-  filter: Message or hash
-  all_branches: All branches
-  current: "Current branch (%{name})"
-  count: "%{n} commits"
   empty: No commits yet.
-  pick: Select a commit.
-  authored: "Authored %{when}"
+  pick: Select a commit to view changes
   committed: "Committed by %{who}, %{when}"
   merge: "Merge of %{parents}"
-  files: "%{n} changed files"
 stash:
-  all_files: "All files (%{n})"
   new: Stash changes…
   none: No stashes.
-  pick: Select a stash.
   apply: Apply
   pop: Pop
   drop: Drop…
@@ -281,7 +303,7 @@ confirm:
   discard: Discard
   discard_title: Discard changes
   discard_text: "Discard the changes in %{what}? This cannot be undone."
-  discard_hunk_text: Discard this hunk? This cannot be undone.
+  discard_hunk_text: Roll back this change? This cannot be undone.
   n_files: "%{n} files"
   reset: Reset
   reset_title: Hard reset
@@ -303,8 +325,8 @@ reset:
   mixed: Mixed (keep changes, unstaged)
   hard: Hard (throw away changes)…
 merge:
+  conflict_note: "This file has merge conflicts."
   take_all: Take all
-  open: Resolve…
   deleted: "This file was deleted on one side: use Accept ours or Accept theirs."
   yours: "Yours (current branch)"
   theirs: "Theirs (incoming)"
@@ -318,8 +340,6 @@ merge:
   apply: Apply
   apply_disabled: Settle every conflict first
   cancel: Cancel
-  all_yours: Take yours for all
-  all_theirs: Take theirs for all
   take: Take
   both: Take both
   base: Base
@@ -333,6 +353,7 @@ blame:
   close: Close
   not_committed: Not committed yet
 op:
+  revert_changes: "Revert changes"
   worktree_remove: "Remove worktree %{path}"
   worktree_prune: "Prune worktrees"
   worktree_add: "Add worktree %{path}"
@@ -453,6 +474,8 @@ remote:
   add_title: "New remote"
   add: "Add"
 worktree:
+  open_window: "Open in a Tab"
+  new_tip: "New Worktree…"
   title: "Worktrees"
   remove_text: "Remove the worktree %{path}? Its folder is deleted; its branch stays."
   remove: "Remove"
@@ -474,3 +497,24 @@ worktree:
   branch_name: "New branch"
   branch: "Branch"
   add: "Add…"
+hint:
+  refresh: "Refresh"
+  push: "Push"
+  go_to: "Go to Hash/Branch/Tag"
+  git_window: "Git window"
+  commit_window: "Commit window"
+  commit: "Commit"
+title:
+  search: "Go to Hash/Branch/Tag"
+tw:
+  worktrees: "Worktrees"
+  view_options: "View Options"
+  stash: "Stash"
+  select_opened: "Select Opened File"
+  log: "Log"
+  group_by: "Group By"
+  expand_all: "Expand All"
+  directory: "Directory"
+  console: "Console"
+  commit: "Commit"
+  collapse_all: "Collapse All"

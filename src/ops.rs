@@ -24,6 +24,15 @@ pub enum GitAct {
     Commit {
         push: bool,
     },
+    /// Commit only these paths, as they are in the working tree (`git commit --only`), first
+    /// adding the new files in `add`: IntelliJ's commit without the staging area.
+    CommitOnly {
+        paths: Vec<String>,
+        add: Vec<String>,
+        /// Files committed in part: the keys of their blocks left out.
+        partial: Vec<(String, Vec<u64>)>,
+        push: bool,
+    },
     Stage(Vec<String>),
     StageAll,
     Unstage(Vec<String>),
@@ -134,6 +143,12 @@ pub enum GitAct {
         path: String,
         overwrite: bool,
     },
+    /// IntelliJ's Revert Selected Changes: undo what commit `hash` did to `paths`, in the
+    /// working tree.
+    RevertChanges {
+        hash: String,
+        paths: Vec<String>,
+    },
     StashBranch {
         index: usize,
         name: String,
@@ -237,22 +252,17 @@ impl GitAct {
             GitAct::RemoteEdit { name, .. } => tr!("op.remote_edit", name = name),
             GitAct::WriteResolved { path, .. } => tr!("op.resolve_file", path = path),
             GitAct::GetFile { path, .. } => tr!("op.get_file", path = path),
+            GitAct::RevertChanges { .. } => tr!("op.revert_changes"),
             GitAct::Fetch => tr!("op.fetch"),
             GitAct::Pull { .. } => tr!("op.pull"),
             GitAct::Push { .. } | GitAct::PushTags => tr!("op.push"),
             GitAct::Commit { push: false } => tr!("op.commit"),
             GitAct::Commit { push: true } => tr!("op.commit_push"),
+            GitAct::CommitOnly { push: false, .. } => tr!("op.commit"),
+            GitAct::CommitOnly { push: true, .. } => tr!("op.commit_push"),
             GitAct::Stage(_) | GitAct::StageAll | GitAct::Resolved(_) => tr!("op.stage"),
             GitAct::Unstage(_) | GitAct::UnstageAll => tr!("op.unstage"),
             GitAct::Discard(_) => tr!("op.discard"),
-            GitAct::Hunk {
-                action: HunkAction::Stage,
-                ..
-            } => tr!("op.stage"),
-            GitAct::Hunk {
-                action: HunkAction::Unstage,
-                ..
-            } => tr!("op.unstage"),
             GitAct::Hunk {
                 action: HunkAction::Discard,
                 ..
@@ -285,6 +295,67 @@ impl GitAct {
     }
 }
 
+/// IntelliJ's partial commit, through an index of its own: the last commit, the files
+/// checked whole as they are in the working tree, and the checked blocks of the others.
+/// The real index then takes the committed files from the new commit; what is left of the
+/// partial files stays in the working tree.
+#[allow(clippy::too_many_arguments)]
+fn commit_partial(
+    r: &mut crate::repo::Runner,
+    index: &std::path::Path,
+    paths: &[String],
+    partial: &[(String, Vec<u64>)],
+    msg: &str,
+    amend: bool,
+    signoff: bool,
+    hooks: bool,
+) -> Result<String, String> {
+    let _ = std::fs::remove_file(index);
+    let idx = index.to_string_lossy().into_owned();
+    let env = [("GIT_INDEX_FILE", idx.as_str())];
+    r.git_env_in(&["read-tree", "HEAD"], None, &env)
+        .or_else(|_| r.git_env_in(&["read-tree", "--empty"], None, &env))?;
+    let whole: Vec<&str> = paths
+        .iter()
+        .filter(|p| !partial.iter().any(|(q, _)| q == *p))
+        .map(String::as_str)
+        .collect();
+    if !whole.is_empty() {
+        let mut a = vec!["add", "-A", "--"];
+        a.extend(whole);
+        r.git_env_in(&a, None, &env)?;
+    }
+    for (path, excluded) in partial {
+        // the same diff the viewer showed the blocks of (whitespace kept)
+        let raw = r.git(&["diff", "-M", "HEAD", "--", path])?;
+        let d = crate::diff::Diff::parse(&raw);
+        let blocks = d.blocks();
+        let keys = d.block_keys(&blocks);
+        if let Some(patch) = d.blocks_patch(&raw, &|k| !excluded.contains(&keys[k]), true) {
+            r.git_env_in(
+                &["apply", "--cached", "--whitespace=nowarn", "-"],
+                Some(patch.as_bytes()),
+                &env,
+            )?;
+        }
+    }
+    let mut a = vec!["commit", "-F", "-"];
+    if amend {
+        a.push("--amend");
+    }
+    if signoff {
+        a.push("--signoff");
+    }
+    if !hooks {
+        a.push("--no-verify");
+    }
+    let out = r.git_env_in(&a, Some(msg.as_bytes()), &env)?;
+    let mut a = vec!["reset", "-q", "--"];
+    a.extend(paths.iter().map(String::as_str));
+    r.git(&a)?;
+    Ok(out)
+}
+
 pub fn short(h: &str) -> &str {
     if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) {
         &h[..8]
@@ -293,7 +364,7 @@ pub fn short(h: &str) -> &str {
     }
 }
 
-fn args<'a>(v: &'a [String]) -> Vec<&'a str> {
+fn args(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
 
@@ -381,6 +452,62 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
                 Ok(out)
             })
         }
+        GitAct::CommitOnly {
+            paths,
+            // new files go in with `add -A` into the commit's own index
+            add: _,
+            partial,
+            push: then_push,
+        } if !partial.is_empty() => {
+            let msg = tab.message.trim_end().to_owned() + "\n";
+            let (amend, signoff, hooks) = (tab.amend, tab.signoff, tab.run_hooks);
+            let index = tab.git_dir.join("wgit-commit-index");
+            tab.op(label, After::Committed, move |r| {
+                let out = commit_partial(r, &index, &paths, &partial, &msg, amend, signoff, hooks);
+                let _ = std::fs::remove_file(&index);
+                let out = out?;
+                if then_push {
+                    push(r, false, &remotes, has_upstream)?;
+                }
+                Ok(out)
+            })
+        }
+        GitAct::CommitOnly {
+            paths,
+            add,
+            push: then_push,
+            ..
+        } => {
+            let msg = tab.message.trim_end().to_owned() + "\n";
+            let (amend, signoff, hooks) = (tab.amend, tab.signoff, tab.run_hooks);
+            tab.op(label, After::Committed, move |r| {
+                // new files the user checked: Git must know them first
+                if !add.is_empty() {
+                    let mut a = vec!["add", "--"];
+                    a.extend(add.iter().map(String::as_str));
+                    r.git(&a)?;
+                }
+                // only the checked files, as they are in the working tree; whatever else is
+                // staged stays staged
+                let mut a = vec!["commit", "-F", "-", "--only"];
+                if amend {
+                    a.push("--amend");
+                }
+                if signoff {
+                    a.push("--signoff");
+                }
+                if !hooks {
+                    a.push("--no-verify");
+                }
+                a.push("--");
+                a.extend(paths.iter().map(String::as_str));
+                let out = r.git_in(&a, Some(msg.as_bytes()))?;
+                if then_push {
+                    push(r, false, &remotes, has_upstream)?;
+                }
+                Ok(out)
+            })
+        }
         GitAct::Stage(paths) => tab.op(label, After::Nothing, move |r| {
             let mut a = vec!["add", "-A", "--"];
             a.extend(paths.iter().map(String::as_str));
@@ -413,9 +540,16 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
                 .map(|f| f.path.as_str())
                 .collect();
             if !tracked.is_empty() {
-                let mut a = vec!["restore", "--worktree", "--"];
+                // without the staging area a rollback goes back to the last commit, as in
+                // IntelliJ; with it, only the working tree goes back to what is staged
+                let mut a = vec!["restore", "--source=HEAD", "--staged", "--worktree", "--"];
                 a.extend(tracked.iter());
-                r.git(&a)?;
+                if r.git(&a).is_err() {
+                    // no commit yet
+                    let mut b = vec!["restore", "--worktree", "--"];
+                    b.extend(tracked.iter());
+                    r.git(&b)?;
+                }
             }
             if !untracked.is_empty() {
                 let mut a = vec!["clean", "-f", "-q", "--"];
@@ -426,8 +560,6 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
         }),
         GitAct::Hunk { patch, action } => tab.op(label, After::Nothing, move |r| {
             let a: &[&str] = match action {
-                HunkAction::Stage => &["apply", "--cached", "--whitespace=nowarn", "-"],
-                HunkAction::Unstage => &["apply", "--cached", "-R", "--whitespace=nowarn", "-"],
                 HunkAction::Discard => &["apply", "-R", "--whitespace=nowarn", "-"],
             };
             r.git_in(a, Some(patch.as_bytes()))
@@ -564,6 +696,19 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
                 format!("stash@{{{index}}}"),
             ],
         ),
+        GitAct::RevertChanges { hash, paths } => tab.op(label, After::Nothing, move |r| {
+            let mut a = vec!["show", "--format=", "--binary", "-M", hash.as_str(), "--"];
+            a.extend(paths.iter().map(String::as_str));
+            // `git` trims its output: a patch must end with its last line's newline
+            let patch = r.git(&a)? + "\n";
+            if patch.trim().is_empty() {
+                return Ok(String::new());
+            }
+            r.git_in(
+                &["apply", "-R", "--whitespace=nowarn", "-"],
+                Some(patch.as_bytes()),
+            )
+        }),
         GitAct::GetFile { rev, path, .. } => tab.git_op(
             label,
             vec![
@@ -586,6 +731,12 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
                 crate::patch::How::WorkTree => &["apply", "--whitespace=nowarn", "-"],
                 crate::patch::How::Index => &["apply", "--index", "--whitespace=nowarn", "-"],
                 crate::patch::How::Commits => &["am", "--3way", "--keep-cr"],
+            };
+            // a patch pasted or read without its final newline is "corrupt" to git
+            let text = if text.ends_with('\n') {
+                text
+            } else {
+                text + "\n"
             };
             r.git_in(args, Some(text.as_bytes()))
         }),

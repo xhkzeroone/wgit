@@ -118,6 +118,7 @@ enum PromptKind {
     StashBranch(usize),
     Reword(String),
     GoTo,
+    CheckoutRev,
 }
 
 struct Prompt {
@@ -191,10 +192,7 @@ impl App {
             dnd: None,
             tabdrag: TabDrag::new(TAB_MIME),
             ti: None,
-            menu: match GlobalMenu::start(ctx) {
-                Ok(m) => Some(m),
-                Err(_) => None,
-            },
+            menu: GlobalMenu::start(ctx).ok(),
             pending: vec![],
             dialog: None,
             about: false,
@@ -614,7 +612,7 @@ impl App {
             }
             Act::View(v) => {
                 if let Some(r) = self.active_repo() {
-                    views::set_view(r, v);
+                    views::toggle_view(r, v);
                 }
             }
             Act::FocusCommit => {
@@ -856,6 +854,16 @@ impl App {
                 }
             }
             UiAct::GoTo(h) => self.go_to(h),
+            UiAct::CheckoutRevPrompt => {
+                self.dialog = prompt(
+                    PromptKind::CheckoutRev,
+                    tr!("branch.checkout_rev_title"),
+                    tr!("branch.checkout_rev_text"),
+                    Some(String::new()),
+                    None,
+                    tr!("menu.checkout"),
+                );
+            }
             UiAct::GoToPrompt => {
                 self.dialog = prompt(
                     PromptKind::GoTo,
@@ -907,6 +915,17 @@ impl App {
             }
             UiAct::Terminal(p) => open_terminal(&p),
             UiAct::Copy(s) => ctx.copy_text(s),
+            UiAct::ShowDiff(p) => {
+                if let Some(r) = self.active_repo() {
+                    r.select_file(&p, false);
+                    r.pin_diff();
+                }
+            }
+            UiAct::OpenRepo(p) => {
+                self.open_path(ctx, &p, false);
+            }
+            UiAct::Worktrees => self.pending.push(Act::Worktrees),
+            UiAct::FocusCommit => self.pending.push(Act::FocusCommit),
             UiAct::CommitPatch {
                 hash,
                 subject,
@@ -968,6 +987,7 @@ impl App {
                     message: Some(message),
                 }
             }
+            PromptKind::CheckoutRev => GitAct::Checkout(v.trim().to_owned()),
             PromptKind::GoTo => {
                 let tab = p.tab.clone();
                 let Some(r) = self.repo_by_id(&tab) else {
@@ -1095,6 +1115,8 @@ impl App {
 
     // ---- title bar, menus -------------------------------------------------------------------
 
+    /// The title bar: the main menu (≡), a w11ui tab for each open repository, the
+    /// current branch; the rest drags the window.
     fn title_bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let info: Vec<(String, String, bool)> = self
@@ -1117,21 +1139,32 @@ impl App {
                 }
             })
             .collect();
+        let active = self.active;
+        let drop_x = self.tabdrag.drop_x();
+        let kinds: Vec<bool> = self
+            .tabs
+            .iter()
+            .map(|t| matches!(t.kind, Kind::Welcome))
+            .collect();
+        let tabs_ref = &info;
         let strip = w11ui::chrome::title_bar(ui, "titlebar", |ui| {
-            let tabs: Vec<w11ui::tabs::Tab<'_>> = info
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // the repositories, as w11ui tabs
+            let tabs: Vec<w11ui::tabs::Tab<'_>> = tabs_ref
                 .iter()
-                .zip(&self.tabs)
-                .map(|((title, tip, modified), t)| w11ui::tabs::Tab {
+                .zip(&kinds)
+                .map(|((title, tip, modified), welcome)| w11ui::tabs::Tab {
                     title,
                     tooltip: Some(tip),
-                    icon: match t.kind {
-                        Kind::Welcome => TabIcon::Line(Icon::Home, None),
-                        Kind::Repo(_) => TabIcon::Folder,
+                    icon: if *welcome {
+                        TabIcon::Line(Icon::Home, None)
+                    } else {
+                        TabIcon::Folder
                     },
                     modified: *modified,
                 })
                 .collect();
-            w11ui::tabs::tab_strip_ex(ui, &tabs, self.active, 80.0, self.tabdrag.drop_x())
+            w11ui::tabs::tab_strip_ex(ui, &tabs, active, 80.0, drop_x)
         });
         self.tabdrag.after_strip(&ctx, &strip, self.dnd.is_some());
         for ev in strip.events {
@@ -1154,14 +1187,42 @@ impl App {
                     }
                 }
                 TabEvent::DragOut(i) => {
-                    if let Some(id) = self.tabs.get(i).map(|t| t.id.clone()) {
-                        if let Some(o) = self.tabdrag.begin(&ctx, self.dnd.as_ref(), id) {
-                            self.tab_outcome(&ctx, o);
-                        }
+                    if let Some(id) = self.tabs.get(i).map(|t| t.id.clone())
+                        && let Some(o) = self.tabdrag.begin(&ctx, self.dnd.as_ref(), id)
+                    {
+                        self.tab_outcome(&ctx, o);
                     }
                 }
             }
         }
+    }
+
+    /// File, Git, View, Help: when Plasma's Global Menu does not show them.
+    fn menu_bar(&mut self, ui: &mut Ui, items: &[MenuItem<Act>]) {
+        let mut out = vec![];
+        egui::Panel::top("menubar")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin {
+                        left: 6,
+                        right: 6,
+                        top: 2,
+                        bottom: 2,
+                    }),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    for m in items {
+                        ui.menu_button(m.label.replace('_', ""), |ui| {
+                            w11ui::ctxmenu::begin(ui);
+                            menu_entries(ui, &m.children, &mut out);
+                        });
+                    }
+                });
+            });
+        self.pending.extend(out);
     }
 
     fn global_menu(&self) -> Vec<MenuItem<Act>> {
@@ -1180,7 +1241,7 @@ impl App {
             Some(Kind::Repo(_))
         );
         let view = match self.tabs.get(self.active).map(|t| &t.kind) {
-            Some(Kind::Repo(r)) => Some(r.view),
+            Some(Kind::Repo(r)) => Some((r.show_commit, r.show_git, r.commit_tab, r.git_tab)),
             _ => None,
         };
         let r = match self.tabs.get(self.active).map(|t| &t.kind) {
@@ -1410,16 +1471,36 @@ impl App {
                 ),
             );
         }
-        let v = |label: String, x: View, key: &str| {
-            it(label, Act::View(x), &["Alt", key], "")
+        // View › Tool Windows, as in IntelliJ: Commit (Alt+0), Git (Alt+9)
+        let shown = |x: View| {
+            view.is_some_and(|(c, g, ct, gt)| {
+                if x.in_commit_window() {
+                    c && ct == x
+                } else {
+                    g && gt == x
+                }
+            })
+        };
+        let v = |label: String, x: View, keys: &[&str]| {
+            it(label, Act::View(x), keys, "")
                 .enabled(repo)
-                .radio(view == Some(x))
+                .checked(shown(x))
         };
         let viewmenu = vec![
-            v(tr!("view.changes"), View::Changes, "1"),
-            v(tr!("view.history"), View::History, "2"),
-            v(tr!("view.stashes"), View::Stashes, "3"),
-            v(tr!("view.console"), View::Console, "4"),
+            v(tr!("tw.commit"), View::Changes, &["Alt", "0"]),
+            v(tr!("tw.stash"), View::Stashes, &[]),
+            MenuItem::separator(),
+            v(
+                format!("Git: {}", tr!("tw.log")),
+                View::History,
+                &["Alt", "9"],
+            ),
+            v(format!("Git: {}", tr!("tw.console")), View::Console, &[]),
+            v(
+                format!("Git: {}", tr!("tw.worktrees")),
+                View::Worktrees,
+                &[],
+            ),
         ];
         vec![
             MenuItem::submenu(tr!("menu.file"), file),
@@ -1430,33 +1511,6 @@ impl App {
                 vec![it(tr!("menu.about"), Act::About, &[], "help-about")],
             ),
         ]
-    }
-
-    fn menu_bar(&mut self, ui: &mut Ui, items: &[MenuItem<Act>]) {
-        let mut out = vec![];
-        egui::Panel::top("menubar")
-            .frame(
-                egui::Frame::new()
-                    .fill(ui.visuals().panel_fill)
-                    .inner_margin(egui::Margin {
-                        left: 6,
-                        right: 6,
-                        top: 2,
-                        bottom: 2,
-                    }),
-            )
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                egui::MenuBar::new().ui(ui, |ui| {
-                    for m in items {
-                        ui.menu_button(m.label.replace('_', ""), |ui| {
-                            w11ui::ctxmenu::begin(ui);
-                            menu_entries(ui, &m.children, &mut out);
-                        });
-                    }
-                });
-            });
-        self.pending.extend(out);
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1492,10 +1546,8 @@ impl App {
                     Key::K,
                     Act::Ui(UiAct::Git(GitAct::Push { force: false })),
                 );
-                k(Modifiers::ALT, Key::Num1, Act::View(View::Changes));
-                k(Modifiers::ALT, Key::Num2, Act::View(View::History));
-                k(Modifiers::ALT, Key::Num3, Act::View(View::Stashes));
-                k(Modifiers::ALT, Key::Num4, Act::View(View::Console));
+                k(Modifiers::ALT, Key::Num0, Act::View(View::Changes));
+                k(Modifiers::ALT, Key::Num9, Act::View(View::History));
             }
         });
         self.pending.extend(acts);
@@ -1560,7 +1612,7 @@ impl App {
                                                     false,
                                                     0.0,
                                                     false,
-                                                    |ui, r| w11ui::icons::folder(ui, r),
+                                                    w11ui::icons::folder,
                                                 );
                                                 if r.clicked() {
                                                     self.pending.push(Act::OpenPath(path.clone()));
@@ -2229,10 +2281,19 @@ impl eframe::App for App {
         }
         ctx.data_mut(|d| d.remove::<bool>(views::multiline_id()));
         let mut out = vec![];
+        let mut acts: Vec<Act> = vec![];
+        // search (Go to Hash/Branch/Tag) at the right of the command bar
+        let mut tools = |ui: &mut Ui| {
+            if views::bar_search(ui).clicked() {
+                acts.push(Act::Ui(UiAct::GoToPrompt));
+            }
+        };
         match &mut self.tabs[self.active].kind {
             Kind::Welcome => self.welcome(ui),
-            Kind::Repo(r) => views::repo_ui(ui, r, &mut out),
+            Kind::Repo(r) => views::repo_ui(ui, r, &mut out, &mut tools),
         }
+        drop(tools);
+        self.pending.extend(acts);
         self.pending.extend(out.into_iter().map(Act::Ui));
         self.dialogs(&ctx);
         for a in std::mem::take(&mut self.pending) {

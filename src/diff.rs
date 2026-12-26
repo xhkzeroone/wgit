@@ -161,6 +161,15 @@ impl Diff {
         self.lines.is_empty()
     }
 
+    /// How many differences, as IntelliJ counts them: changed blocks (hunks in a
+    /// combined diff).
+    pub fn change_count(&self) -> usize {
+        match self.blocks().len() {
+            0 => self.hunk_count(),
+            n => n,
+        }
+    }
+
     pub fn hunk_count(&self) -> usize {
         self.hunks.len()
     }
@@ -180,6 +189,177 @@ impl Diff {
             s.push('\n');
         }
         Some(s)
+    }
+}
+
+/// A change inside a hunk: a run of removed lines and the added lines after it, as IntelliJ
+/// shows them (each with its check box and its rollback arrow).
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub hunk: usize,
+    pub dels: Vec<usize>,
+    pub adds: Vec<usize>,
+}
+
+impl Diff {
+    /// The changes of a plain (not combined) diff.
+    pub fn blocks(&self) -> Vec<Block> {
+        let mut out: Vec<Block> = vec![];
+        let mut cur: Option<Block> = None;
+        for (i, l) in self.lines.iter().enumerate() {
+            let h = l.hunk.unwrap_or(0);
+            match l.kind {
+                LineKind::Del if l.sign == 1 => {
+                    if cur
+                        .as_ref()
+                        .is_some_and(|b| !b.adds.is_empty() || b.hunk != h)
+                    {
+                        out.extend(cur.take());
+                    }
+                    cur.get_or_insert(Block {
+                        hunk: h,
+                        dels: vec![],
+                        adds: vec![],
+                    })
+                    .dels
+                    .push(i);
+                }
+                LineKind::Add if l.sign == 1 => {
+                    if cur.as_ref().is_some_and(|b| b.hunk != h) {
+                        out.extend(cur.take());
+                    }
+                    cur.get_or_insert(Block {
+                        hunk: h,
+                        dels: vec![],
+                        adds: vec![],
+                    })
+                    .adds
+                    .push(i);
+                }
+                LineKind::NoNewline => {}
+                _ => out.extend(cur.take()),
+            }
+        }
+        out.extend(cur);
+        out
+    }
+
+    /// What each change is, whatever lines it moved to: a hash of its removed and added
+    /// lines (and of how many alike changes came before it).
+    pub fn block_keys(&self, blocks: &[Block]) -> Vec<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut seen: std::collections::HashMap<u64, u64> = Default::default();
+        blocks
+            .iter()
+            .map(|b| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for &i in b.dels.iter().chain(&b.adds) {
+                    self.lines[i].text.hash(&mut h);
+                }
+                let h = h.finish();
+                let n = seen.entry(h).or_insert(0);
+                *n += 1;
+                h ^ (*n - 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            })
+            .collect()
+    }
+
+    /// A patch with only the changes `keep` picks (by index in [`Diff::blocks`]), or None
+    /// when it picks none. `forward`: for `git apply` on the old side (the other changes are
+    /// left out); otherwise for `git apply -R` on the new side (the other changes stay).
+    pub fn blocks_patch(
+        &self,
+        raw: &str,
+        keep: &dyn Fn(usize) -> bool,
+        forward: bool,
+    ) -> Option<String> {
+        let blocks = self.blocks();
+        let mut of = vec![None; self.lines.len()];
+        for (k, b) in blocks.iter().enumerate() {
+            for &i in b.dels.iter().chain(&b.adds) {
+                of[i] = Some(k);
+            }
+        }
+        let raw_lines: Vec<&str> = raw.lines().collect();
+        let mut s = String::new();
+        let mut file_done: Option<usize> = None;
+        let mut delta: i64 = 0;
+        for (range, file) in &self.hunks {
+            if !range.clone().any(|i| of[i].is_some_and(keep)) {
+                continue;
+            }
+            if file_done != Some(*file) {
+                file_done = Some(*file);
+                delta = 0;
+                for l in raw_lines.get(self.headers.get(*file)?.clone())? {
+                    s.push_str(l);
+                    s.push('\n');
+                }
+            }
+            let (o0, n0) = hunk_starts(raw_lines.get(range.start)?);
+            let (mut oc, mut nc) = (0i64, 0i64);
+            let mut body = String::new();
+            // whether the line before went into the patch (for "\ No newline" marks)
+            let mut last_out = true;
+            for i in range.start + 1..range.end {
+                let line = *raw_lines.get(i)?;
+                let kept = of[i].is_some_and(keep);
+                let kind = self.lines[i].kind;
+                match kind {
+                    LineKind::Del | LineKind::Add if kept => {
+                        body.push_str(line);
+                        body.push('\n');
+                        if kind == LineKind::Del {
+                            oc += 1;
+                        } else {
+                            nc += 1;
+                        }
+                        last_out = true;
+                    }
+                    // a change left out: the side the patch goes onto still has its lines
+                    LineKind::Del if forward => {
+                        body.push(' ');
+                        body.push_str(line.get(1..).unwrap_or(""));
+                        body.push('\n');
+                        oc += 1;
+                        nc += 1;
+                        last_out = true;
+                    }
+                    LineKind::Add if !forward => {
+                        body.push(' ');
+                        body.push_str(line.get(1..).unwrap_or(""));
+                        body.push('\n');
+                        oc += 1;
+                        nc += 1;
+                        last_out = true;
+                    }
+                    LineKind::Del | LineKind::Add => last_out = false,
+                    LineKind::NoNewline => {
+                        if last_out {
+                            body.push_str(line);
+                            body.push('\n');
+                        }
+                    }
+                    _ => {
+                        body.push_str(line);
+                        body.push('\n');
+                        oc += 1;
+                        nc += 1;
+                        last_out = true;
+                    }
+                }
+            }
+            // the side the patch is applied to keeps its line numbers
+            let (os, ns) = if forward {
+                (o0 as i64, o0 as i64 + delta)
+            } else {
+                (n0 as i64 - delta, n0 as i64)
+            };
+            delta += nc - oc;
+            s.push_str(&format!("@@ -{},{oc} +{},{nc} @@\n", os.max(0), ns.max(0)));
+            s.push_str(&body);
+        }
+        (!s.is_empty()).then_some(s)
     }
 }
 
@@ -211,11 +391,9 @@ fn hunk_starts(h: &str) -> (u32, u32) {
     (old, new)
 }
 
-/// What the hunk buttons in the viewer do.
+/// What the hunk buttons in the viewer do (IntelliJ has no staging area: only roll back).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HunkAction {
-    Stage,
-    Unstage,
     Discard,
 }
 
@@ -323,7 +501,7 @@ pub fn opts() -> Opts {
             .find(|w| v["whitespace"].as_str() == Some(w.key()))
             .unwrap_or(Ws::Keep);
         Opts {
-            side: v["side_by_side"].as_bool().unwrap_or(false),
+            side: v["side_by_side"].as_bool().unwrap_or(true),
             ws,
         }
     })
@@ -346,39 +524,167 @@ pub fn ws_flags() -> &'static [&'static str] {
 
 /// The bar above a diff: previous/next change, unified or side by side, whitespace.
 /// Returns true when the whitespace option changed (the diff must be read again).
-pub fn toolbar(ui: &mut Ui, id: &str) -> bool {
+/// A 20×20 button of the diff toolbar (OpenGit's IconButton size="small").
+fn tbtn(
+    ui: &mut Ui,
+    tip: &str,
+    pressed: bool,
+    paint: impl Fn(&egui::Painter, egui::Rect, Color32),
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+    let dark = ui.visuals().dark_mode;
+    if pressed {
+        let fill = if dark {
+            Color32::from_rgb(0x2e, 0x4d, 0x89)
+        } else {
+            Color32::from_rgb(0xd0, 0xdf, 0xfe)
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    } else if r.hovered() {
+        let h = if dark {
+            Color32::from_white_alpha(23)
+        } else {
+            Color32::from_black_alpha(18)
+        };
+        ui.painter().rect_filled(rect, 4.0, h);
+    }
+    let c = ui.visuals().text_color().gamma_multiply(0.9);
+    paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)),
+        c,
+    );
+    r.on_hover_text(tip)
+}
+
+fn tsep(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(9.0, 14.0), egui::Sense::hover());
+    ui.painter().vline(
+        r.center().x,
+        r.y_range(),
+        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+    );
+}
+
+fn arrow(p: &egui::Painter, r: egui::Rect, c: Color32, up: bool) {
+    let s = egui::Stroke::new(1.3, c);
+    let (x, t, b) = (r.center().x, r.min.y + 1.5, r.max.y - 1.5);
+    let (tip, tail) = if up { (t, b) } else { (b, t) };
+    let d = if up { 4.5 } else { -4.5 };
+    p.line_segment([egui::pos2(x, tip), egui::pos2(x, tail)], s);
+    p.line_segment([egui::pos2(x, tip), egui::pos2(x - 4.5, tip + d)], s);
+    p.line_segment([egui::pos2(x, tip), egui::pos2(x + 4.5, tip + d)], s);
+}
+
+/// The diff's toolbar, in OpenGit's order: previous / next difference | side-by-side /
+/// unified | whitespace | refresh, and how many differences at the right. True when the
+/// diff has to be read again.
+pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
     let mut o = opts();
     let before = o;
     let mut nav = 0i32;
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        if ui
-            .small_button("▲")
-            .on_hover_text(tr!("diff.prev"))
+    let mut reload = false;
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 40.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(40.0);
+            ui.add_space(6.0);
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if tbtn(
+                ui,
+                &format!("{} (Shift+F7)", tr!("diff.prev")),
+                false,
+                |p, r, c| arrow(p, r, c, true),
+            )
             .clicked()
-        {
-            nav = -1;
-        }
-        if ui
-            .small_button("▼")
-            .on_hover_text(tr!("diff.next"))
+            {
+                nav = -1;
+            }
+            if tbtn(
+                ui,
+                &format!("{} (F7)", tr!("diff.next")),
+                false,
+                |p, r, c| arrow(p, r, c, false),
+            )
             .clicked()
-        {
-            nav = 1;
-        }
-        ui.separator();
-        ui.selectable_value(&mut o.side, false, tr!("diff.unified"));
-        ui.selectable_value(&mut o.side, true, tr!("diff.side"));
-        ui.separator();
-        egui::ComboBox::from_id_salt(("diff_ws", id))
-            .selected_text(o.ws.label())
-            .width(190.0)
-            .show_ui(ui, |ui| {
-                for w in Ws::ALL {
-                    ui.selectable_value(&mut o.ws, w, w.label());
+            {
+                nav = 1;
+            }
+            tsep(ui);
+            if tbtn(ui, &tr!("diff.side"), o.side, |p, r, c| {
+                // a frame split in two (OpenGit's "split")
+                let s = egui::Stroke::new(1.2, c);
+                let f = r.shrink2(egui::vec2(0.5, 1.5));
+                p.rect_stroke(f, 2.0, s, egui::StrokeKind::Inside);
+                p.line_segment(
+                    [
+                        egui::pos2(r.center().x, f.min.y),
+                        egui::pos2(r.center().x, f.max.y),
+                    ],
+                    s,
+                );
+            })
+            .clicked()
+            {
+                o.side = true;
+            }
+            if tbtn(ui, &tr!("diff.unified"), !o.side, |p, r, c| {
+                let s = egui::Stroke::new(1.2, c);
+                for k in 0..4 {
+                    let y = r.min.y + 3.0 + k as f32 * 2.7;
+                    p.line_segment(
+                        [egui::pos2(r.min.x + 2.0, y), egui::pos2(r.max.x - 2.0, y)],
+                        s,
+                    );
                 }
-            });
-    });
+            })
+            .clicked()
+            {
+                o.side = false;
+            }
+            tsep(ui);
+            let r = crate::views::filter_button(ui, &o.ws.label(), false).0;
+            egui::Popup::menu(&r)
+                .id(egui::Id::NULL.with(("diff_ws", id.to_owned())))
+                .show(|ui| {
+                    for w in Ws::ALL {
+                        if ui.selectable_label(o.ws == w, w.label()).clicked() {
+                            o.ws = w;
+                            ui.close();
+                        }
+                    }
+                });
+            tsep(ui);
+            let blue = if ui.visuals().dark_mode {
+                Color32::from_rgb(0x5F, 0xA8, 0xF2)
+            } else {
+                Color32::from_rgb(0x1E, 0x6F, 0xC8)
+            };
+            if tbtn(ui, &tr!("bar.refresh"), false, |p, r, _| {
+                w11ui::icons::paint(p, r, w11ui::icons::Icon::Refresh, blue)
+            })
+            .clicked()
+            {
+                reload = true;
+            }
+            if let Some(n) = count {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    let text = if n == 1 {
+                        tr!("diff.one_difference")
+                    } else {
+                        tr!("diff.n_differences", n = n)
+                    };
+                    ui.label(
+                        egui::RichText::new(text)
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                });
+            }
+        },
+    );
     ui.input_mut(|i| {
         if i.consume_key(egui::Modifiers::SHIFT, egui::Key::F7) {
             nav = -1;
@@ -393,7 +699,58 @@ pub fn toolbar(ui: &mut Ui, id: &str) -> bool {
     if o != before {
         set_opts(o);
     }
-    o.ws != before.ws
+    reload || o.ws != before.ws
+}
+
+/// OpenGit's labels under the toolbar: each side's name (side by side), or "left → right";
+/// `badge` marks the right side ("working copy").
+pub fn labels(ui: &mut Ui, left: &str, right: &str, badge: Option<&str>) {
+    let side = opts().side;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let p = ui.painter();
+    let font = egui::FontId::monospace(11.5);
+    let weak = ui.visuals().text_color().gamma_multiply(0.75);
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    p.hline(
+        rect.x_range(),
+        rect.max.y - 0.5,
+        egui::Stroke::new(1.0, line),
+    );
+    let put = |x: f32, text: &str, badge: Option<&str>| {
+        let g = p.layout_no_wrap(text.to_owned(), font.clone(), weak);
+        let w = g.size().x;
+        p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, weak);
+        if let Some(b) = badge {
+            let accent = w11ui::style::accent(ui.visuals());
+            let bg = p.layout_no_wrap(b.to_owned(), egui::FontId::proportional(11.0), accent);
+            let br = Rect::from_min_size(
+                pos2(x + w + 8.0, rect.center().y - 7.5),
+                vec2(bg.size().x + 10.0, 15.0),
+            );
+            p.rect_filled(
+                br,
+                4.0,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 40),
+            );
+            p.galley(
+                pos2(br.min.x + 5.0, br.center().y - bg.size().y / 2.0),
+                bg,
+                accent,
+            );
+        }
+    };
+    if side {
+        let half = rect.width() / 2.0;
+        put(rect.min.x + 12.0, left, None);
+        put(rect.min.x + half + 12.0, right, badge);
+        p.vline(
+            rect.min.x + half,
+            rect.y_range(),
+            egui::Stroke::new(1.0, line),
+        );
+    } else {
+        put(rect.min.x + 12.0, &format!("{left} → {right}"), None);
+    }
 }
 
 /// One row of the view: in unified mode one line, side by side a line on each side.
@@ -525,13 +882,101 @@ fn body(l: &Line) -> &str {
     }
 }
 
-/// Draw the diff. `actions` = buttons shown on each hunk header. Returns a clicked hunk action.
+/// A local change's blocks in the viewer: IntelliJ's ">>" (roll the block back) between the
+/// sides and a check box (commit the block or not) on each.
+pub struct BlockCtl<'a> {
+    /// The file is checked for the commit.
+    pub included: bool,
+    /// Keys ([`Diff::block_keys`]) of the blocks left out of the commit.
+    pub excluded: &'a std::collections::HashSet<u64>,
+}
+
+/// What a click in the viewer asks for.
+pub enum ViewOut {
+    /// A hunk header's button: (hunk, action).
+    Hunk(usize, HunkAction),
+    /// ">>": roll back this block (index in [`Diff::blocks`]).
+    Revert(usize),
+    /// A block's check box: its key, and the keys of all the blocks.
+    Toggle(u64, Vec<u64>),
+}
+
+/// IntelliJ's ">>" (two chevrons pointing right).
+fn paint_apply(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = egui::Stroke::new(1.5, c);
+    for dx in [-3.0, 3.0] {
+        let x = r.center().x + dx;
+        p.add(egui::Shape::line(
+            vec![
+                pos2(x - 2.5, r.center().y - 5.0),
+                pos2(x + 2.5, r.center().y),
+                pos2(x - 2.5, r.center().y + 5.0),
+            ],
+            s,
+        ));
+    }
+}
+
+/// A 12px check box, as OpenGit's inclusion box.
+fn block_check(ui: &mut Ui, at: egui::Pos2, on: bool, id: egui::Id, tip: &str) -> bool {
+    let r = Rect::from_center_size(at, vec2(14.0, 14.0));
+    let resp = ui
+        .interact(r.expand(3.0), id, Sense::click())
+        .on_hover_text(tip);
+    let accent = w11ui::style::accent(ui.visuals());
+    if on {
+        ui.painter().rect_filled(r, 2.5, accent);
+        let s = egui::Stroke::new(1.6, Color32::WHITE);
+        ui.painter().add(egui::Shape::line(
+            vec![
+                pos2(r.min.x + 2.5, r.center().y),
+                pos2(r.min.x + 5.0, r.max.y - 3.0),
+                pos2(r.max.x - 2.5, r.min.y + 3.0),
+            ],
+            s,
+        ));
+    } else {
+        let c = if resp.hovered() {
+            ui.visuals().strong_text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        ui.painter()
+            .rect_stroke(r, 2.5, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
+    }
+    resp.clicked()
+}
+
+/// For each hunk header line: how many unchanged lines come before it (folded away).
+fn folded_counts(d: &Diff) -> Vec<u32> {
+    let mut out = vec![0; d.lines.len()];
+    let mut last_old = 0u32;
+    for (i, l) in d.lines.iter().enumerate() {
+        match l.kind {
+            LineKind::File => last_old = 0,
+            LineKind::Hunk => {
+                let (o0, _) = hunk_starts(&l.text);
+                out[i] = o0.saturating_sub(1).saturating_sub(last_old);
+            }
+            _ => {
+                if let Some(o) = l.old {
+                    last_old = o;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Draw the diff. `actions` = buttons shown on each hunk header; `ctl`: the blocks of a
+/// local change get ">>" and check boxes. Returns what was clicked.
 pub fn view(
     ui: &mut Ui,
     id: String,
     d: &Diff,
     actions: &[(HunkAction, &str)],
-) -> Option<(usize, HunkAction)> {
+    ctl: Option<&BlockCtl<'_>>,
+) -> Option<ViewOut> {
     let o = opts();
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let row_h = ui.ctx().fonts_mut(|f| f.row_height(&font)) + 3.0;
@@ -547,8 +992,44 @@ pub fn view(
     let c = colors(ui.visuals().dark_mode);
     let text_col = ui.visuals().text_color();
     let weak = ui.visuals().weak_text_color();
-    let rows = rows(d, o.side);
+    let folded = folded_counts(d);
+    let mut rows = rows(d, o.side);
+    // one file: its name is in the tab and the labels already
+    if d.headers.len() == 1 {
+        rows.retain(|r| !(r.wide && r.left.is_some_and(|i| d.lines[i].kind == LineKind::File)));
+    }
+    if o.side {
+        // nothing folded before the first change: no strip
+        rows.retain(|r| {
+            !(r.wide
+                && r.left
+                    .is_some_and(|i| d.lines[i].kind == LineKind::Hunk && folded[i] == 0))
+        });
+    }
     let pairs = partners(d);
+    // the blocks, and the row each starts on
+    let blocks = if ctl.is_some() { d.blocks() } else { vec![] };
+    let keys = d.block_keys(&blocks);
+    let mut block_of = vec![None; d.lines.len()];
+    for (k, b) in blocks.iter().enumerate() {
+        for &i in b.dels.iter().chain(&b.adds) {
+            block_of[i] = Some(k);
+        }
+    }
+    let row_block = |r: &Row| {
+        r.left
+            .and_then(|i| block_of[i])
+            .or_else(|| r.right.and_then(|i| block_of[i]))
+    };
+    let block_start: Vec<Option<usize>> = (0..rows.len())
+        .map(|k| {
+            let b = row_block(&rows[k])?;
+            (k == 0 || row_block(&rows[k - 1]) != Some(b)).then_some(b)
+        })
+        .collect();
+    // the gutter between the sides (">>") and before the right side's numbers (check box)
+    let mid_w = if ctl.is_some() && o.side { 22.0 } else { 0.0 };
+    let check_w = if ctl.is_some() { 18.0 } else { 0.0 };
     // where the changes start, for previous/next
     let starts: Vec<usize> = (0..rows.len())
         .filter(|&r| {
@@ -569,7 +1050,7 @@ pub fn view(
     let mut hoff: f32 = ui.ctx().data(|m| m.get_temp(hoff_id)).unwrap_or(0.0);
     if o.side {
         let area_rect = ui.available_rect_before_wrap();
-        let half_text = area_rect.width() / 2.0 - num_w - 16.0;
+        let half_text = (area_rect.width() - mid_w) / 2.0 - num_w - check_w - 16.0;
         let max = (d.widest as f32 * char_w + 24.0 - half_text).max(0.0);
         if ui.rect_contains_pointer(area_rect) {
             hoff -= ui.input(|i| i.smooth_scroll_delta.x);
@@ -602,16 +1083,52 @@ pub fn view(
     let content_w = if o.side {
         0.0
     } else {
-        num_w * 2.0 + 16.0 + d.widest as f32 * char_w + 40.0
+        check_w + num_w * 2.0 + 16.0 + d.widest as f32 * char_w + 40.0
     };
     let mut clicked = None;
+    let weak_fill = ui.visuals().faint_bg_color;
+    let line_c = ui.visuals().widgets.noninteractive.bg_stroke.color;
     area.show_rows(ui, row_h, rows.len(), |ui, range| {
         let w = content_w.max(ui.available_width());
-        for r in range.map(|k| rows[k]) {
-            let (rect, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+        for k in range {
+            let r = rows[k];
+            let (full, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+            // unified: the check boxes have a column of their own before the numbers
+            let rect = if !o.side && check_w > 0.0 {
+                Rect::from_min_max(pos2(full.min.x + check_w, full.min.y), full.max)
+            } else {
+                full
+            };
             if r.wide {
                 let i = r.left.unwrap_or(0);
                 let l = &d.lines[i];
+                if o.side && l.kind == LineKind::Hunk {
+                    // side by side, as IntelliJ: the unchanged lines folded away
+                    ui.painter().rect_filled(full, 0.0, weak_fill);
+                    let n = folded[i];
+                    if n > 0 {
+                        let text = if n == 1 {
+                            tr!("diff.one_unchanged")
+                        } else {
+                            tr!("diff.n_unchanged", n = n)
+                        };
+                        ui.painter().text(
+                            pos2(full.min.x + num_w + 8.0, full.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            format!("⋯ {text}"),
+                            egui::TextStyle::Small.resolve(ui.style()),
+                            weak,
+                        );
+                    }
+                    if ctl.is_none()
+                        && !actions.is_empty()
+                        && let Some((h, a)) =
+                            hunk_buttons(ui, rect, i, l.hunk.unwrap_or(0), actions, text_col)
+                    {
+                        clicked = Some(ViewOut::Hunk(h, a));
+                    }
+                    continue;
+                }
                 if !o.side || !matches!(l.kind, LineKind::Add | LineKind::Del | LineKind::Context) {
                     draw_line(
                         ui,
@@ -627,18 +1144,46 @@ pub fn view(
                         weak,
                     );
                 }
-                if l.kind == LineKind::Hunk && !actions.is_empty() {
-                    if let Some(a) =
+                if l.kind == LineKind::Hunk
+                    && !actions.is_empty()
+                    && let Some((h, a)) =
                         hunk_buttons(ui, rect, i, l.hunk.unwrap_or(0), actions, text_col)
-                    {
-                        clicked = Some(a);
+                {
+                    clicked = Some(ViewOut::Hunk(h, a));
+                }
+                // unified: the check box of a block on its first line
+                if let (Some(c), Some(b)) = (ctl, block_start[k]) {
+                    let on = c.included && !c.excluded.contains(&keys[b]);
+                    if block_check(
+                        ui,
+                        pos2(full.min.x + check_w / 2.0 + 2.0, full.center().y),
+                        on,
+                        ui.scope_id().with(("block_check", b)),
+                        &tr!("diff.include"),
+                    ) {
+                        clicked = Some(ViewOut::Toggle(keys[b], keys.clone()));
                     }
                 }
             } else {
-                let half = rect.width() / 2.0;
+                let half = (rect.width() - mid_w) / 2.0;
                 let lr = Rect::from_min_size(rect.min, vec2(half, row_h));
-                let rr =
-                    Rect::from_min_size(pos2(rect.min.x + half, rect.min.y), vec2(half, row_h));
+                let mid =
+                    Rect::from_min_size(pos2(rect.min.x + half, rect.min.y), vec2(mid_w, row_h));
+                let rr_all = Rect::from_min_size(
+                    pos2(rect.min.x + half + mid_w, rect.min.y),
+                    vec2(half, row_h),
+                );
+                // the right side's check box column
+                let rr = Rect::from_min_max(pos2(rr_all.min.x + check_w, rr_all.min.y), rr_all.max);
+                if check_w > 0.0 {
+                    let cr = Rect::from_min_max(rr_all.min, pos2(rr.min.x, rr_all.max.y));
+                    if r.right.is_some_and(|i| d.lines[i].kind == LineKind::Add) {
+                        ui.painter().rect_filled(cr, 0.0, c.add_bg);
+                    }
+                }
+                if mid_w > 0.0 {
+                    ui.painter().rect_filled(mid, 0.0, weak_fill);
+                }
                 for (side_rect, line, left) in [(lr, r.left, true), (rr, r.right, false)] {
                     let p = ui.painter_at(side_rect);
                     match line {
@@ -664,11 +1209,51 @@ pub fn view(
                         }
                     }
                 }
-                ui.painter().vline(
-                    rect.min.x + half,
-                    rect.y_range(),
-                    egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
-                );
+                if mid_w > 0.0 {
+                    ui.painter()
+                        .vline(mid.min.x, rect.y_range(), egui::Stroke::new(1.0, line_c));
+                    ui.painter()
+                        .vline(mid.max.x, rect.y_range(), egui::Stroke::new(1.0, line_c));
+                } else {
+                    ui.painter().vline(
+                        rect.min.x + half,
+                        rect.y_range(),
+                        egui::Stroke::new(1.0, line_c),
+                    );
+                }
+                if let (Some(c), Some(b)) = (ctl, block_start[k]) {
+                    // ">>": the left side's lines replace the block
+                    let ar = Rect::from_center_size(mid.center(), vec2(20.0, 16.0));
+                    let resp = ui
+                        .interact(ar, ui.scope_id().with(("block_apply", b)), Sense::click())
+                        .on_hover_text(tr!("diff.revert_block"));
+                    if resp.hovered() {
+                        ui.painter().rect_filled(
+                            ar,
+                            4.0,
+                            ui.visuals().widgets.hovered.weak_bg_fill,
+                        );
+                    }
+                    let col = if resp.hovered() {
+                        ui.visuals().strong_text_color()
+                    } else {
+                        weak
+                    };
+                    paint_apply(ui.painter(), ar, col);
+                    if resp.clicked() {
+                        clicked = Some(ViewOut::Revert(b));
+                    }
+                    let on = c.included && !c.excluded.contains(&keys[b]);
+                    if block_check(
+                        ui,
+                        pos2(rr_all.min.x + check_w / 2.0 + 1.0, rect.center().y),
+                        on,
+                        ui.scope_id().with(("block_check", b)),
+                        &tr!("diff.include"),
+                    ) {
+                        clicked = Some(ViewOut::Toggle(keys[b], keys.clone()));
+                    }
+                }
             }
         }
     });
@@ -910,6 +1495,35 @@ mod tests {
             changed_part("    println!(\"Hi\");", "    let name = 1;"),
             None
         );
+    }
+
+    #[test]
+    fn blocks_and_partial_patches() {
+        let raw = "diff --git a/l b/l\nindex 1..2 100644\n--- a/l\n+++ b/l\n@@ -1,9 +1,9 @@\n r1\n r2\n-r3\n+r3 edited\n r4\n-r5\n r6\n+new\n r7\n r8\n r9\n@@ -18,3 +18,4 @@ r17\n r18\n r19\n r20\n+tail\n";
+        let d = Diff::parse(raw);
+        let b = d.blocks();
+        assert_eq!(b.len(), 4);
+        assert_eq!(d.change_count(), 4);
+        let keys = d.block_keys(&b);
+        assert_eq!(keys.len(), 4);
+        // commit all but the deletion (block 1): it stays a context line on the old side
+        let p = d.blocks_patch(raw, &|k| k != 1, true).unwrap();
+        assert!(p.contains("@@ -1,9 +1,10 @@\n r1\n r2\n-r3\n+r3 edited\n r4\n r5\n r6\n+new\n"));
+        assert!(p.contains("@@ -18,3 +19,4 @@"));
+        // roll back the insertion only (block 2): the others stay on the new side
+        let p = d.blocks_patch(raw, &|k| k == 2, false).unwrap();
+        assert!(p.contains("@@ -1,8 +1,9 @@\n r1\n r2\n r3 edited\n r4\n r6\n+new\n"));
+        assert!(!p.contains("tail"));
+        // the folded lines before each hunk
+        let f = folded_counts(&d);
+        let hunks: Vec<u32> = d
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.kind == LineKind::Hunk)
+            .map(|(i, _)| f[i])
+            .collect();
+        assert_eq!(hunks, vec![0, 8]);
     }
 
     #[test]

@@ -8,12 +8,30 @@ use crate::diff::Diff;
 use crate::git::{self, Commit, CommitDetail, FileEntry, Ran, Refs, Status};
 use crate::graph::{self, Row};
 
+/// A tab of a tool window, as in OpenGit: the Commit window (left) has Commit and Stash, the
+/// Git window (bottom) has Log, Console and Worktrees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Changes,
-    History,
     Stashes,
+    History,
     Console,
+    Worktrees,
+}
+
+impl View {
+    /// In the Commit window (else in the Git window).
+    pub fn in_commit_window(self) -> bool {
+        matches!(self, View::Changes | View::Stashes)
+    }
+}
+
+/// A tab of the editor area: a diff. Unpinned = IntelliJ's preview tab, which the next
+/// file shown replaces.
+#[derive(Clone, Debug)]
+pub struct EditorTab {
+    pub key: DiffKey,
+    pub pinned: bool,
 }
 
 /// What the diff pane shows.
@@ -124,6 +142,16 @@ impl Runner {
         self.ran.push(ran);
         r
     }
+    pub fn git_env_in(
+        &mut self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        env: &[(&str, &str)],
+    ) -> Result<String, String> {
+        let (r, ran) = git::op_env(&self.root, args, input, env);
+        self.ran.push(ran);
+        r
+    }
     pub fn git_in(&mut self, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
         let (r, ran) = git::op(&self.root, args, input);
         self.ran.push(ran);
@@ -140,7 +168,14 @@ pub struct RepoTab {
     rx: Receiver<Msg>,
     ctx: egui::Context,
 
-    pub view: View,
+    /// The Commit window's tab, and whether the window is shown.
+    pub commit_tab: View,
+    pub show_commit: bool,
+    /// The Git window's tab, and whether the window is shown.
+    pub git_tab: View,
+    pub show_git: bool,
+    /// The editor area's tabs (diffs); the one shown is `diff_key`.
+    pub editors: Vec<EditorTab>,
     pub status: Option<Status>,
     pub status_err: Option<String>,
     status_running: bool,
@@ -186,6 +221,15 @@ pub struct RepoTab {
     pub sel_commit: Option<String>,
     pub detail: Option<CommitDetail>,
     pub sel_change: Option<usize>,
+    /// History: the diff of the selected file is open in a window of its own.
+    /// The Worktrees tab's list (None = to read).
+    pub worktree_list: Option<Result<Vec<git::Worktree>, String>>,
+    /// Changes without the staging area: the check box of each file, when the user changed it
+    /// (by default changed files are checked, new files not, as in IntelliJ).
+    pub commit_checks: std::collections::HashMap<String, bool>,
+    /// The blocks (by [`crate::diff::Diff::block_keys`]) of a checked file left out of
+    /// the commit: IntelliJ's partial commit.
+    pub excluded_blocks: std::collections::HashMap<String, std::collections::HashSet<u64>>,
 
     pub sel_file: Option<(String, bool)>,
     pub sel_stash: Option<usize>,
@@ -229,7 +273,11 @@ impl RepoTab {
             tx,
             rx,
             ctx: ctx.clone(),
-            view: View::Changes,
+            commit_tab: View::Changes,
+            show_commit: true,
+            git_tab: View::History,
+            show_git: true,
+            editors: vec![],
             status: None,
             status_err: None,
             status_running: false,
@@ -242,11 +290,14 @@ impl RepoTab {
             log_gen: 0,
             log_loading: false,
             log_loaded: false,
-            log_branch: None,
+            log_branch: Some("HEAD".into()),
             log_filter: String::new(),
             sel_commit: None,
             detail: None,
             sel_change: None,
+            worktree_list: None,
+            commit_checks: Default::default(),
+            excluded_blocks: Default::default(),
             sel_file: None,
             sel_stash: None,
             merge: None,
@@ -303,10 +354,11 @@ impl RepoTab {
     /// Status and refs (and the history, if it was loaded).
     pub fn refresh(&mut self) {
         self.last_refresh = Instant::now();
+        self.worktree_list = None;
         self.refresh_status();
         let root = self.root.clone();
         self.spawn(move || Msg::Refs(git::refs(&root)));
-        if self.log_loaded || self.view == View::History {
+        if self.log_loaded || self.log_shown() {
             self.load_log();
         }
     }
@@ -421,8 +473,6 @@ impl RepoTab {
         self.sel_commit = Some(hash.to_owned());
         self.detail = None;
         self.sel_change = None;
-        self.diff = None;
-        self.diff_key = None;
         let (root, h) = (self.root.clone(), hash.to_owned());
         self.spawn(move || {
             let d = git::commit_detail(&root, &h);
@@ -430,7 +480,58 @@ impl RepoTab {
         });
     }
 
+    /// The Git window shows the log.
+    pub fn log_shown(&self) -> bool {
+        self.show_git && self.git_tab == View::History
+    }
+
+    /// Show `key` in the editor area: in its tab when it has one, else in the preview tab
+    /// (the unpinned one, replaced), else in a new tab.
     pub fn show_diff(&mut self, key: DiffKey) {
+        if !self.editors.iter().any(|e| e.key == key) {
+            match self.editors.iter_mut().find(|e| !e.pinned) {
+                Some(e) => e.key = key.clone(),
+                None => self.editors.push(EditorTab {
+                    key: key.clone(),
+                    pinned: false,
+                }),
+            }
+        }
+        self.load_diff(key);
+    }
+
+    /// Keep the diff shown in a tab of its own (double click, Show Diff).
+    pub fn pin_diff(&mut self) {
+        let k = self.diff_key.clone();
+        if let Some(e) = self.editors.iter_mut().find(|e| Some(&e.key) == k.as_ref()) {
+            e.pinned = true;
+        }
+    }
+
+    /// Close an editor tab; the one next to it is shown.
+    pub fn close_editor(&mut self, i: usize) {
+        if i >= self.editors.len() {
+            return;
+        }
+        let shown = self.diff_key.as_ref() == Some(&self.editors[i].key);
+        self.editors.remove(i);
+        if shown {
+            match self
+                .editors
+                .get(i.min(self.editors.len().saturating_sub(1)))
+                .cloned()
+            {
+                Some(e) => self.load_diff(e.key),
+                None => {
+                    self.diff_key = None;
+                    self.diff = None;
+                    self.diff_err = None;
+                }
+            }
+        }
+    }
+
+    pub fn load_diff(&mut self, key: DiffKey) {
         self.diff_key = Some(key.clone());
         self.diff_err = None;
         let root = self.root.clone();
@@ -669,16 +770,16 @@ impl RepoTab {
                     if self.sel_commit.as_deref() == Some(h.as_str()) {
                         match r {
                             Ok(d) => {
-                                // in a file's history, show that file
-                                let pick = self
-                                    .log_path
-                                    .as_ref()
-                                    .and_then(|p| {
-                                        d.files.iter().position(|c| {
-                                            &c.path == p || c.orig.as_ref() == Some(p)
-                                        })
-                                    })
-                                    .unwrap_or(0);
+                                // only in a file's history: show that file (OpenGit selects
+                                // no file of a commit by itself)
+                                let Some(pick) = self.log_path.as_ref().and_then(|p| {
+                                    d.files
+                                        .iter()
+                                        .position(|c| &c.path == p || c.orig.as_ref() == Some(p))
+                                }) else {
+                                    self.detail = Some(d);
+                                    continue;
+                                };
                                 let first =
                                     d.files.get(pick).map(|c| (c.path.clone(), c.orig.clone()));
                                 self.detail = Some(d);
@@ -728,14 +829,12 @@ impl RepoTab {
                             if after == After::Committed {
                                 self.message.clear();
                                 self.amend = false;
+                                self.excluded_blocks.clear();
                             }
                         }
                         Err(e) => self.error = Some(e),
                     }
                     self.refresh();
-                    if self.view == View::History {
-                        self.load_log();
-                    }
                 }
                 Msg::Identity(s) => self.identity = s,
                 Msg::Merge(p, m) => {
@@ -797,9 +896,12 @@ impl RepoTab {
         let Some((path, staged)) = self.sel_file.clone() else {
             return;
         };
+        let no_staging = true;
         let still = self.files().any(|f| {
             f.path == path
-                && if staged {
+                && if no_staging {
+                    true
+                } else if staged {
                     f.staged()
                 } else {
                     f.unstaged() || f.kind != git::Kind::Changed
@@ -807,8 +909,15 @@ impl RepoTab {
         });
         let other = self.files().find(|f| f.path == path).map(|f| f.staged());
         if still {
-            if self.view == View::Changes {
-                self.show_diff(DiffKey::Work { path, staged });
+            // the editor follows the file when it shows it
+            if let Some(old) = self.diff_key.clone()
+                && matches!(&old, DiffKey::Work { path: p, .. } if *p == path)
+            {
+                let k = DiffKey::Work { path, staged };
+                for e in self.editors.iter_mut().filter(|e| e.key == old) {
+                    e.key = k.clone();
+                }
+                self.load_diff(k);
             }
         } else if let Some(s) = other {
             // staged / unstaged entirely: follow the file to the other list
@@ -819,6 +928,59 @@ impl RepoTab {
                 self.diff_key = None;
                 self.diff = None;
             }
+        }
+    }
+
+    /// Without the staging area: whether the file goes into the next commit.
+    pub fn checked(&self, f: &FileEntry) -> bool {
+        self.commit_checks
+            .get(&f.path)
+            .copied()
+            .unwrap_or(f.kind == git::Kind::Changed)
+    }
+
+    /// A file's check box: checked, unchecked, or some of its blocks only (None).
+    pub fn check_state(&self, f: &FileEntry) -> Option<bool> {
+        if !self.checked(f) {
+            Some(false)
+        } else if self
+            .excluded_blocks
+            .get(&f.path)
+            .is_some_and(|e| !e.is_empty())
+        {
+            None
+        } else {
+            Some(true)
+        }
+    }
+
+    /// Check or uncheck a whole file.
+    pub fn set_checked(&mut self, path: &str, v: bool) {
+        self.commit_checks.insert(path.to_owned(), v);
+        self.excluded_blocks.remove(path);
+    }
+
+    /// A block's check box, as OpenGit's `toggledHunk`: on an unchecked file it checks the
+    /// file with that block only; leaving every block out unchecks the file.
+    pub fn toggle_block(&mut self, path: &str, key: u64, all: &[u64]) {
+        let Some(f) = self.files().find(|f| f.path == path).cloned() else {
+            return;
+        };
+        if !self.checked(&f) {
+            self.commit_checks.insert(path.to_owned(), true);
+            let ex: std::collections::HashSet<u64> =
+                all.iter().copied().filter(|k| *k != key).collect();
+            self.excluded_blocks.insert(path.to_owned(), ex);
+            return;
+        }
+        let ex = self.excluded_blocks.entry(path.to_owned()).or_default();
+        if !ex.remove(&key) {
+            ex.insert(key);
+        }
+        if all.iter().all(|k| ex.contains(k)) {
+            self.set_checked(path, false);
+        } else if ex.is_empty() {
+            self.excluded_blocks.remove(path);
         }
     }
 

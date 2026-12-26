@@ -19,6 +19,18 @@ welcome:
   open_here: Mở
   forget: Xoá khỏi danh sách này
 menu:
+  revert_changes: "Hoàn tác các thay đổi đã chọn"
+  compare_before_local: "So bản trước với local"
+  show_history: "Xem lịch sử"
+  resolve_conflicts: "Giải quyết xung đột…"
+  jump_to_source: "Mở tệp nguồn"
+  annotate: "Annotate (Git Blame)"
+  add_to_gitignore: "Thêm vào .gitignore"
+  create_patch_local: "Tạo patch từ thay đổi…"
+  add_to_git: "Thêm vào Git"
+  rollback: "Rollback…"
+  show_diff: "Xem diff"
+  checkout_revision_n: "Checkout revision '%{hash}'"
   worktrees: "Worktree…"
   remotes: "Remote…"
   open_web: "Mở trên %{host}"
@@ -55,7 +67,6 @@ menu:
   commit: Commit…
   about: Giới thiệu WGit
   checkout: Checkout
-  checkout_revision: Checkout bản này
   new_branch_from: "Nhánh mới từ %{name}…"
   new_branch_here: Tạo nhánh tại đây…
   new_tag_here: Tạo tag tại đây…
@@ -73,11 +84,8 @@ menu:
   reset_to: "Reset %{name} về đây"
   stage: Stage
   unstage: Bỏ stage
-  discard: Huỷ thay đổi…
   delete_file: Xoá tệp…
-  open: Mở
   show_in_folder: Hiện trong thư mục
-  ignore: Thêm vào .gitignore
   accept_ours: Lấy bản của mình (ours)
   accept_theirs: Lấy bản của họ (theirs)
   mark_resolved: Đánh dấu đã giải quyết
@@ -95,10 +103,9 @@ menu:
   terminal: Mở terminal tại đây
   get_file: Lấy phiên bản này của tệp
   get_file_before: Lấy phiên bản trước commit này
-  file_history: Xem lịch sử của tệp này
-  blame: Blame (ai sửa từng dòng)
   blame_at: Blame tại commit này
 bar:
+  update_project: "Cập nhật project…"
   branch_tip: Nhánh
   fetch: Fetch
   fetch_tip: Fetch từ mọi remote
@@ -115,6 +122,23 @@ bar:
   refresh: Làm mới (F5)
   terminal: Mở terminal tại đây (Ctrl+Alt+T)
 branch:
+  remote_node: "Remote"
+  update_selected: "Cập nhật nhánh đang chọn"
+  update_project: "Cập nhật project…"
+  tags: "Tag"
+  push: "Push…"
+  navigate: "Nhảy log tới nhánh đang chọn"
+  head_current: "HEAD (nhánh hiện tại)"
+  delete: "Xoá nhánh"
+  current_tag: "hiện tại"
+  commit: "Commit…"
+  branch_or_tag: "Nhánh hoặc tag"
+  none_found: "Không có nhánh nào khớp."
+  local: "Local"
+  checkout_rev_text: "Một tag, mã commit hoặc revision bất kỳ git hiểu (HEAD~2). Sẽ checkout không kèm nhánh."
+  checkout_rev_title: "Checkout tag hoặc revision"
+  checkout_rev: "Checkout tag hoặc revision…"
+  search: "Tìm nhánh và thao tác"
   new: Nhánh mới…
   remote: Nhánh trên remote
   detached: detached
@@ -126,46 +150,40 @@ banner:
   skip: Bỏ qua
   dismiss: Đóng
   console: Console
-view:
-  changes: Thay đổi
-  history: Lịch sử
-  stashes: Stash
-  console: Console
-side:
-  branches: NHÁNH
-  remote: NHÁNH TRÊN REMOTE
-  tags: TAG
-  current: "%{name} (nhánh hiện tại)"
-  tracks: "Theo dõi %{name}"
 changes:
-  conflicts: XUNG ĐỘT
-  staged: ĐÃ STAGE
-  changes: THAY ĐỔI
+  no_changes: "Không có thay đổi"
+  from: "từ %{path}"
+  conflicts_node: "Xung đột merge"
+  changes_node: "Thay đổi"
+  unversioned: "Tệp chưa theo dõi"
+  rollback_checked: "Rollback các tệp đã tick"
   stage_all: Stage tất cả
   unstage_all: Bỏ stage tất cả
-  discard_all: Huỷ mọi thay đổi…
-  clean: Không có gì để commit, thư mục làm việc sạch.
-  pick: Chọn một tệp để xem thay đổi.
   loading: Đang tải…
-  staged_tag: đã stage
-  unstaged_tag: chưa stage
 commit:
-  hint: Nội dung commit
-  hint_amend: Nội dung của commit được sửa
+  options: "Tuỳ chọn commit"
+  message: "Commit message"
+  commit_push: "Commit và Push…"
+  amend_push: "Amend và Push…"
+  amend_commit: "Amend commit"
+  commit: "Commit"
   amend: Sửa commit trước (amend)
   signoff: Sign-off
   hooks: Chạy hook
   hooks_tip: Chạy hook pre-commit và commit-msg (tắt = --no-verify)
-  commit_n: "Commit %{n} tệp đã stage"
-  commit_all: Commit tất cả
-  amend_button: Sửa commit
-  and_push: Commit và push
   as: "Với tên %{who}"
 hunk:
-  stage: Stage đoạn
-  unstage: Bỏ stage đoạn
-  discard: Huỷ đoạn
+  rollback: "Rollback"
 diff:
+  working_copy: "bản đang sửa"
+  your_version: "Bản của bạn"
+  revert_block: "Hoàn tác thay đổi này (lấy lại dòng của commit trước)"
+  include: "Đưa vào commit"
+  n_unchanged: "%{n} dòng không đổi"
+  one_unchanged: "1 dòng không đổi"
+  n_differences: "%{n} chỗ khác"
+  one_difference: "1 chỗ khác"
+  local: "local"
   ws_trim: "Bỏ khoảng trắng cuối dòng"
   ws_keep: "Không bỏ qua khoảng trắng"
   ws_ignore: "Bỏ qua khoảng trắng"
@@ -177,6 +195,20 @@ diff:
   empty: Không có khác biệt.
   binary: Tệp nhị phân.
 log:
+  renamed_from: "đổi tên từ %{name}"
+  diff_preview: "Xem trước diff"
+  on_date: "lúc %{when}"
+  copy_revision: "Chép mã commit"
+  text_or_hash: "Chữ hoặc hash"
+  show_branches: "Hiện nhánh"
+  hide_branches: "Ẩn nhánh"
+  go_to: "Tới hash/nhánh/tag"
+  f_user: "Người"
+  f_paths: "Đường dẫn"
+  f_date: "Ngày"
+  f_branch: "Nhánh"
+  one_file: "1 tệp"
+  n_files: "%{n} tệp"
   view: "Hiển thị"
   users: "%{n} người"
   user_any: "Mọi người"
@@ -186,7 +218,6 @@ log:
   pick_folder: "Chọn thư mục…"
   pick_file: "Chọn tệp…"
   path_text: "Tệp hoặc thư mục, tính từ gốc repository:"
-  path_any: "Mọi tệp"
   order_topo: "Theo topo (các nhánh liền nhau)"
   order_date: "Theo ngày commit"
   order: "Sắp xếp"
@@ -205,23 +236,14 @@ log:
   col_date: "Ngày"
   col_author: "Tác giả"
   apply: "Áp dụng"
-  file_only: "Tệp: %{path}"
   all_files: Xem mọi tệp
-  filter: Nội dung hoặc mã
-  all_branches: Mọi nhánh
-  current: "Nhánh hiện tại (%{name})"
-  count: "%{n} commit"
   empty: Chưa có commit nào.
-  pick: Chọn một commit.
-  authored: "Viết lúc %{when}"
+  pick: Chọn một commit để xem thay đổi
   committed: "Commit bởi %{who}, %{when}"
   merge: "Merge của %{parents}"
-  files: "%{n} tệp thay đổi"
 stash:
-  all_files: "Tất cả tệp (%{n})"
   new: Stash thay đổi…
   none: Chưa có stash nào.
-  pick: Chọn một stash.
   apply: Áp dụng
   pop: Pop
   drop: Xoá…
@@ -281,7 +303,7 @@ confirm:
   discard: Huỷ thay đổi
   discard_title: Huỷ thay đổi
   discard_text: "Huỷ các thay đổi trong %{what}? Không thể hoàn tác."
-  discard_hunk_text: Huỷ đoạn thay đổi này? Không thể hoàn tác.
+  discard_hunk_text: Hoàn tác thay đổi này? Không thể lấy lại.
   n_files: "%{n} tệp"
   reset: Reset
   reset_title: Hard reset
@@ -303,8 +325,8 @@ reset:
   mixed: Mixed (giữ thay đổi, chưa stage)
   hard: Hard (bỏ thay đổi)…
 merge:
+  conflict_note: "Tệp này đang xung đột merge."
   take_all: Lấy tất cả
-  open: Giải quyết…
   deleted: "Tệp này bị xoá ở một phía: dùng Lấy bản của mình hoặc Lấy bản của họ."
   yours: "Của mình (nhánh hiện tại)"
   theirs: "Của họ (nhánh đưa vào)"
@@ -318,8 +340,6 @@ merge:
   apply: Áp dụng
   apply_disabled: Hãy giải quyết hết xung đột trước
   cancel: Huỷ
-  all_yours: Lấy của mình cho tất cả
-  all_theirs: Lấy của họ cho tất cả
   take: Lấy
   both: Lấy cả hai
   base: Bản gốc
@@ -333,6 +353,7 @@ blame:
   close: Đóng
   not_committed: Chưa commit
 op:
+  revert_changes: "Hoàn tác thay đổi"
   worktree_remove: "Xoá worktree %{path}"
   worktree_prune: "Dọn worktree"
   worktree_add: "Thêm worktree %{path}"
@@ -453,6 +474,8 @@ remote:
   add_title: "Remote mới"
   add: "Thêm"
 worktree:
+  open_window: "Mở thành tab"
+  new_tip: "Worktree mới…"
   title: "Worktree"
   remove_text: "Xoá worktree %{path}? Thư mục của nó bị xoá; nhánh vẫn giữ."
   remove: "Xoá"
@@ -474,3 +497,24 @@ worktree:
   branch_name: "Nhánh mới"
   branch: "Nhánh"
   add: "Thêm…"
+hint:
+  refresh: "Làm mới"
+  push: "Push"
+  go_to: "Tới hash/nhánh/tag"
+  git_window: "Cửa sổ Git"
+  commit_window: "Cửa sổ Commit"
+  commit: "Commit"
+title:
+  search: "Tới hash/nhánh/tag"
+tw:
+  worktrees: "Worktrees"
+  view_options: "Tuỳ chọn xem"
+  stash: "Stash"
+  select_opened: "Chọn tệp đang mở"
+  log: "Log"
+  group_by: "Nhóm theo"
+  expand_all: "Mở rộng hết"
+  directory: "Thư mục"
+  console: "Console"
+  commit: "Commit"
+  collapse_all: "Thu gọn hết"

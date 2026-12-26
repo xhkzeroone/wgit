@@ -876,15 +876,22 @@ pub fn file_diff(root: &Path, f: &FileEntry, staged: bool) -> Result<String, Str
         Kind::Changed => {
             let mut args = vec!["diff", "-M"];
             args.extend(crate::diff::ws_flags());
-            if staged {
-                args.push("--cached");
-            }
+            // without the staging area (IntelliJ's way): the last commit against the file
+            args.push(if staged { "--cached" } else { "HEAD" });
             args.push("--");
             args.push(&f.path);
-            if staged && let Some(o) = &f.orig {
+            if let Some(o) = &f.orig {
                 args.push(o);
             }
-            git(root, &args)
+            git(root, &args).or_else(|e| {
+                // no commit yet: against the index
+                if !staged {
+                    let a: Vec<&str> = args.iter().filter(|a| **a != "HEAD").copied().collect();
+                    git(root, &a)
+                } else {
+                    Err(e)
+                }
+            })
         }
     }
 }

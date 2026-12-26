@@ -206,20 +206,18 @@ impl Blame {
                             weak,
                         );
                     }
-                    if committed {
-                        if let Some(c) = info {
-                            let tip = format!(
-                                "{}\n{} · {}\n{}",
-                                &line.hash[..10],
-                                c.author,
-                                format_time(c.time),
-                                c.summary
-                            );
-                            if resp.clicked() {
-                                out = BlameOut::Commit(line.hash.clone());
-                            }
-                            resp.on_hover_text(tip);
+                    if committed && let Some(c) = info {
+                        let tip = format!(
+                            "{}\n{} · {}\n{}",
+                            &line.hash[..10],
+                            c.author,
+                            format_time(c.time),
+                            c.summary
+                        );
+                        if resp.clicked() {
+                            out = BlameOut::Commit(line.hash.clone());
                         }
+                        resp.on_hover_text(tip);
                     }
                     p.line_segment(
                         [
