@@ -73,6 +73,40 @@ pub struct Entry {
     pub action: Action,
 }
 
+/// As `git rebase --autosquash` and IntelliJ: each "fixup! S" / "squash! S" commit moves
+/// right after the commit S it names (by subject, or by a hash prefix), set to Fixup or Squash.
+/// `entries` and the result are oldest first.
+pub fn autosquash(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
+    for mut e in entries {
+        let (action, rest) = if let Some(r) = e.subject.strip_prefix("fixup! ") {
+            (Action::Fixup, r)
+        } else if let Some(r) = e.subject.strip_prefix("squash! ") {
+            (Action::Squash, r)
+        } else {
+            out.push(e);
+            continue;
+        };
+        let rest = rest.to_owned();
+        let target = out
+            .iter()
+            .position(|t| t.subject == rest || (rest.len() >= 4 && t.hash.starts_with(&rest)));
+        match target {
+            Some(i) => {
+                // after the target and the fixups already moved under it
+                let mut at = i + 1;
+                while at < out.len() && matches!(out[at].action, Action::Fixup | Action::Squash) {
+                    at += 1;
+                }
+                e.action = action;
+                out.insert(at, e);
+            }
+            None => out.push(e),
+        }
+    }
+    out
+}
+
 /// The commits from `from` (included) up to HEAD, oldest first, and the base to rebase onto
 /// (`None` = `from` is a root commit).
 pub fn plan(root: &Path, from: &str) -> Result<(Option<String>, Vec<Entry>), String> {
@@ -200,6 +234,34 @@ pub fn single(
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn autosquash_moves_fixups() {
+        let e = |h: &str, s: &str| Entry {
+            hash: h.into(),
+            subject: s.into(),
+            message: s.into(),
+            action: Action::Pick,
+        };
+        let out = autosquash(vec![
+            e("aaaa1", "Add cart"),
+            e("bbbb2", "Docs"),
+            e("cccc3", "fixup! Add cart"),
+            e("dddd4", "squash! aaaa1"),
+            e("eeee5", "fixup! Gone"),
+        ]);
+        let got: Vec<(&str, Action)> = out.iter().map(|x| (x.hash.as_str(), x.action)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("aaaa1", Action::Pick),
+                ("cccc3", Action::Fixup),
+                ("dddd4", Action::Squash),
+                ("bbbb2", Action::Pick),
+                ("eeee5", Action::Pick),
+            ]
+        );
+    }
 
     fn repo(name: &str) -> std::path::PathBuf {
         let d = Path::new(env!("CARGO_MANIFEST_DIR"))

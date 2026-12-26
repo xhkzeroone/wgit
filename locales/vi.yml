@@ -143,6 +143,7 @@ branch:
   remote: Nhánh trên remote
   detached: detached
 banner:
+  resolve: "Giải quyết…"
   in_progress: "Đang %{op} dở."
   conflicts: "%{op}: %{n} tệp bị xung đột. Giải quyết xong rồi bấm Tiếp tục."
   continue: Tiếp tục
@@ -238,6 +239,7 @@ log:
   apply: "Áp dụng"
   all_files: Xem mọi tệp
   empty: Chưa có commit nào.
+  no_match: Không có commit nào khớp bộ lọc.
   pick: Chọn một commit để xem thay đổi
   committed: "Commit bởi %{who}, %{when}"
   merge: "Merge của %{parents}"
@@ -518,3 +520,14 @@ tw:
   console: "Console"
   commit: "Commit"
   collapse_all: "Thu gọn hết"
+conflicts:
+  continue: "Tiếp tục %{op}"
+  commit: "Commit…"
+  accept_theirs: "Lấy bản của họ"
+  accept_yours: "Lấy bản của bạn"
+  merge: "Gộp…"
+  close: "Đóng"
+  n: "%{n} tệp bị xung đột"
+  one: "1 tệp bị xung đột"
+  none: "Đã giải quyết hết xung đột"
+  title: "Xung đột"

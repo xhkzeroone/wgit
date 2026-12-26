@@ -143,6 +143,7 @@ branch:
   remote: Remote branches
   detached: detached
 banner:
+  resolve: "Resolve…"
   in_progress: "A %{op} is in progress."
   conflicts: "%{op}: %{n} file(s) have conflicts. Resolve them, then continue."
   continue: Continue
@@ -238,6 +239,7 @@ log:
   apply: "Apply"
   all_files: Show all files
   empty: No commits yet.
+  no_match: No commits match the filters.
   pick: Select a commit to view changes
   committed: "Committed by %{who}, %{when}"
   merge: "Merge of %{parents}"
@@ -518,3 +520,14 @@ tw:
   console: "Console"
   commit: "Commit"
   collapse_all: "Collapse All"
+conflicts:
+  continue: "Continue %{op}"
+  commit: "Commit…"
+  accept_theirs: "Accept Theirs"
+  accept_yours: "Accept Yours"
+  merge: "Merge…"
+  close: "Close"
+  n: "%{n} files with conflicts"
+  one: "1 file with conflicts"
+  none: "All conflicts resolved"
+  title: "Conflicts"

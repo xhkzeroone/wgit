@@ -723,10 +723,21 @@ impl RepoTab {
                 }
                 Msg::Refs(r) => {
                     if let Ok(r) = r {
-                        // a stash went away
-                        if self.sel_stash.is_some_and(|i| i >= r.stashes.len()) {
+                        // a stash came or went: stash@{i} may now name another one, so what
+                        // was shown of the selected one is dropped
+                        let key = |v: &[git::Stash]| -> Vec<(i64, String)> {
+                            v.iter().map(|s| (s.time, s.message.clone())).collect()
+                        };
+                        if self.sel_stash.is_some() && key(&self.refs.stashes) != key(&r.stashes) {
                             self.sel_stash = None;
-                            if matches!(self.diff_key, Some(DiffKey::Stash(_))) {
+                            self.sel_stash_file = None;
+                            self.stash_files.clear();
+                            let stash_diff = match &self.diff_key {
+                                Some(DiffKey::Stash(_)) => true,
+                                Some(DiffKey::Commit { hash, .. }) => hash.starts_with("stash@"),
+                                _ => false,
+                            };
+                            if stash_diff {
                                 self.diff_key = None;
                                 self.diff = None;
                             }
@@ -832,6 +843,9 @@ impl RepoTab {
                                 self.excluded_blocks.clear();
                             }
                         }
+                        // stopped on conflicts: not an error, the Conflicts dialog takes over
+                        // (git's words stay in the Console)
+                        Err(e) if e.contains("CONFLICT") => {}
                         Err(e) => self.error = Some(e),
                     }
                     self.refresh();

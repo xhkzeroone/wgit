@@ -84,6 +84,8 @@ pub enum UiAct {
     Worktrees,
     /// Focus the commit message.
     FocusCommit,
+    /// IntelliJ's Conflicts dialog.
+    Conflicts,
 }
 
 /// Id of the commit message box (for keyboard focus and the input method).
@@ -165,7 +167,17 @@ pub fn command_bar(
                 }
                 let resp = gicons::text_button(ui, G::Branch, &label, true)
                     .on_hover_text(tr!("bar.branch_tip"));
-                egui::Popup::menu(&resp).show(|ui| branch_menu(ui, tab, out));
+                if egui::Popup::menu(&resp)
+                    .show(|ui| branch_menu(ui, tab, out))
+                    .is_none()
+                {
+                    // closed: the next opening starts empty, with the search box focused
+                    let qid = branch_query_id(tab);
+                    ui.data_mut(|d| {
+                        d.remove::<String>(qid);
+                        d.remove::<bool>(qid.with("focused"));
+                    });
+                }
                 separator(ui);
                 ui.add_enabled_ui(idle, |ui| {
                     if gicons::text_button(ui, G::Fetch, &tr!("bar.fetch"), false)
@@ -526,6 +538,9 @@ fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button(tr!("banner.abort")).clicked() {
                         out.push(UiAct::Git(GitAct::Abort));
+                    }
+                    if conflicts > 0 && ui.button(tr!("banner.resolve")).clicked() {
+                        out.push(UiAct::Conflicts);
                     }
                     if op != crate::git::InProgress::Merge
                         && ui.button(tr!("banner.skip")).clicked()
@@ -1571,6 +1586,10 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             ui,
             &if tab.log_loading {
                 tr!("changes.loading")
+            } else if let q = tab.log_query()
+                && (q.narrows() || q.path.is_some())
+            {
+                tr!("log.no_match")
             } else {
                 tr!("log.empty")
             },

@@ -600,6 +600,11 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
             tab.op(label, After::Nothing, move |r| {
                 if verb == "merge" {
                     r.git(&["commit", "--no-edit"])
+                } else if (verb == "cherry-pick" || verb == "revert")
+                    && r.git(&["diff", "--cached", "--quiet"]).is_ok()
+                {
+                    // the change is already there: git has nothing to commit and wants --skip
+                    r.git(&[&verb, "--skip"])
                 } else {
                     r.git(&["-c", "core.editor=true", &verb, "--continue"])
                 }
@@ -697,7 +702,12 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
             ],
         ),
         GitAct::RevertChanges { hash, paths } => tab.op(label, After::Nothing, move |r| {
-            let mut a = vec!["show", "--format=", "--binary", "-M", hash.as_str(), "--"];
+            // against the first parent: `show` gives a merge as a combined diff, which
+            // `apply` does not take
+            let revs = crate::git::vs_first_parent(&r.root, &hash);
+            let mut a = vec!["diff-tree", "--no-commit-id", "-p", "--binary", "-M"];
+            a.extend(revs.iter().map(String::as_str));
+            a.push("--");
             a.extend(paths.iter().map(String::as_str));
             // `git` trims its output: a patch must end with its last line's newline
             let patch = r.git(&a)? + "\n";

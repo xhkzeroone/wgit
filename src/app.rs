@@ -159,6 +159,11 @@ enum Dialog {
     Remotes(crate::manage::RemoteDlg),
     CreatePatch(crate::manage::CreatePatchDlg),
     ApplyPatch(crate::manage::ApplyPatchDlg),
+    /// IntelliJ's Conflicts dialog for a repository tab: `sel` is the chosen file.
+    Conflicts {
+        tab: String,
+        sel: usize,
+    },
 }
 
 pub struct App {
@@ -179,6 +184,9 @@ pub struct App {
     first_frame: bool,
     was_focused: bool,
     last_title: String,
+    /// Conflicted files per repository tab when last seen, to open the Conflicts dialog
+    /// when conflicts appear.
+    conflicts_seen: std::collections::HashMap<String, usize>,
 }
 
 impl App {
@@ -203,6 +211,7 @@ impl App {
             first_frame: true,
             was_focused: true,
             last_title: String::new(),
+            conflicts_seen: Default::default(),
         };
         let mut active = 0;
         let mut list = paths;
@@ -926,6 +935,7 @@ impl App {
             }
             UiAct::Worktrees => self.pending.push(Act::Worktrees),
             UiAct::FocusCommit => self.pending.push(Act::FocusCommit),
+            UiAct::Conflicts => self.open_conflicts(),
             UiAct::CommitPatch {
                 hash,
                 subject,
@@ -1286,6 +1296,13 @@ impl App {
         }
         let verb = progress.map(|p| p.verb().to_string()).unwrap_or_default();
         let conflict_items = vec![
+            it(
+                tr!("menu.resolve_conflicts"),
+                Act::Ui(UiAct::Conflicts),
+                &[],
+                "",
+            )
+            .enabled(!conflicts.is_empty()),
             it(tr!("menu.next_conflict"), Act::NextConflict, &[], "go-next")
                 .enabled(!conflicts.is_empty()),
             MenuItem::separator(),
@@ -1657,6 +1674,223 @@ impl App {
 
     // ---- dialogs -------------------------------------------------------------------------------
 
+    /// The Conflicts dialog for the active repository.
+    fn open_conflicts(&mut self) {
+        if let Some(r) = self.active_repo() {
+            let tab = r.id.clone();
+            self.dialog = Some(Dialog::Conflicts { tab, sel: 0 });
+        }
+    }
+
+    /// As IntelliJ: when conflicts appear in the active repository (a merge, rebase, pull…
+    /// stopped), the Conflicts dialog opens by itself.
+    fn watch_conflicts(&mut self) {
+        let Some(r) = self.active_repo() else { return };
+        if r.status.is_none() {
+            return;
+        }
+        let id = r.id.clone();
+        let n = r.files().filter(|f| f.kind == git::Kind::Conflict).count();
+        let before = self.conflicts_seen.insert(id, n);
+        if before == Some(0) && n > 0 && self.dialog.is_none() {
+            self.open_conflicts();
+        }
+    }
+
+    /// IntelliJ's Conflicts dialog: the conflicted files; Accept Yours, Accept Theirs, or
+    /// Merge… in the three-pane merge editor; once none is left, Commit… or Continue.
+    fn conflicts_dialog(&mut self, ctx: &egui::Context, tab: String, mut sel: usize) {
+        let Some(r) = self.repo_by_id(&tab) else {
+            return;
+        };
+        let files: Vec<String> = r
+            .files()
+            .filter(|f| f.kind == git::Kind::Conflict)
+            .map(|f| f.path.clone())
+            .collect();
+        let op = r.status.as_ref().and_then(|s| s.in_progress);
+        let busy = r.busy.is_some();
+        sel = sel.min(files.len().saturating_sub(1));
+        enum Do {
+            Nothing,
+            Close,
+            Git(GitAct),
+            Merge(String),
+            Commit,
+        }
+        let mut res = Do::Nothing;
+        let open = w11ui::chrome::dialog_window(
+            ctx,
+            "conflicts",
+            &tr!("conflicts.title"),
+            [600.0, 380.0],
+            |ui| {
+                let weak = ui.visuals().weak_text_color();
+                ui.label(match files.len() {
+                    0 => tr!("conflicts.none"),
+                    1 => tr!("conflicts.one"),
+                    n => tr!("conflicts.n", n = n),
+                });
+                ui.add_space(6.0);
+                let list_h = (ui.available_height() - 74.0).max(120.0);
+                egui::Frame::new()
+                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                    .corner_radius(4.0)
+                    .inner_margin(4)
+                    .show(ui, |ui| {
+                        ui.set_min_height(list_h);
+                        egui::ScrollArea::vertical()
+                            .max_height(list_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let red = if ui.visuals().dark_mode {
+                                    Color32::from_rgb(0xF0, 0x76, 0x6E)
+                                } else {
+                                    Color32::from_rgb(0xC4, 0x2B, 0x1C)
+                                };
+                                for (i, p) in files.iter().enumerate() {
+                                    let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 24.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if i == sel {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            4.0,
+                                            ui.visuals().selection.bg_fill,
+                                        );
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            4.0,
+                                            ui.visuals().widgets.hovered.weak_bg_fill,
+                                        );
+                                    }
+                                    let ir = egui::Rect::from_center_size(
+                                        egui::pos2(rect.min.x + 14.0, rect.center().y),
+                                        vec2(16.0, 16.0),
+                                    );
+                                    let ext = name
+                                        .rsplit_once('.')
+                                        .map(|(_, e)| e.to_lowercase())
+                                        .unwrap_or_default();
+                                    w11ui::icons::file(ui, ir, w11ui::icons::FileKind::Other, &ext);
+                                    let font = egui::TextStyle::Body.resolve(ui.style());
+                                    let g = ui.painter().layout_no_wrap(
+                                        name.to_owned(),
+                                        font.clone(),
+                                        red,
+                                    );
+                                    let x = ir.max.x + 8.0;
+                                    let w = g.size().x;
+                                    ui.painter().galley(
+                                        egui::pos2(x, rect.center().y - g.size().y / 2.0),
+                                        g,
+                                        red,
+                                    );
+                                    ui.painter().text(
+                                        egui::pos2(x + w + 8.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        dir,
+                                        font,
+                                        weak,
+                                    );
+                                    if resp.double_clicked() {
+                                        res = Do::Merge(p.clone());
+                                    } else if resp.clicked() {
+                                        sel = i;
+                                    }
+                                }
+                            });
+                    });
+                ui.add_space(6.0);
+                // what stopped, on its own line: the buttons take the row under it
+                if let Some(op) = op {
+                    ui.label(RichText::new(tr!("banner.in_progress", op = op.verb())).color(weak));
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(tr!("conflicts.close")).clicked() {
+                            res = Do::Close;
+                        }
+                        let cur = files.get(sel).cloned();
+                        let some = cur.is_some() && !busy;
+                        let merge = egui::Button::new(tr!("conflicts.merge"));
+                        let merge = if files.is_empty() {
+                            merge
+                        } else {
+                            merge.fill(w11ui::style::accent(ui.visuals()))
+                        };
+                        if ui.add_enabled(some, merge).clicked() {
+                            res = Do::Merge(cur.clone().unwrap_or_default());
+                        }
+                        if ui
+                            .add_enabled(some, egui::Button::new(tr!("conflicts.accept_theirs")))
+                            .clicked()
+                        {
+                            res = Do::Git(GitAct::Theirs(cur.iter().cloned().collect()));
+                        }
+                        if ui
+                            .add_enabled(some, egui::Button::new(tr!("conflicts.accept_yours")))
+                            .clicked()
+                        {
+                            res = Do::Git(GitAct::Ours(cur.iter().cloned().collect()));
+                        }
+                        // all resolved: finish what stopped, as IntelliJ offers
+                        if files.is_empty()
+                            && let Some(op) = op
+                        {
+                            let (label, merge) = if op == git::InProgress::Merge {
+                                (tr!("conflicts.commit"), true)
+                            } else {
+                                (tr!("conflicts.continue", op = op.verb()), false)
+                            };
+                            let b =
+                                egui::Button::new(label).fill(w11ui::style::accent(ui.visuals()));
+                            if ui.add_enabled(!busy, b).clicked() {
+                                res = if merge {
+                                    Do::Commit
+                                } else {
+                                    Do::Git(GitAct::Continue)
+                                };
+                            }
+                        }
+                    });
+                });
+            },
+        );
+        match res {
+            Do::Close => return,
+            Do::Merge(p) => {
+                if let Some(r) = self.repo_by_id(&tab) {
+                    views::set_view(r, View::Changes);
+                    r.open_merge(&p);
+                }
+                return;
+            }
+            Do::Commit => {
+                self.pending.push(Act::FocusCommit);
+                return;
+            }
+            Do::Git(a) => {
+                let cont = matches!(a, GitAct::Continue);
+                if let Some(r) = self.repo_by_id(&tab) {
+                    ops::run(r, a);
+                }
+                if cont {
+                    return;
+                }
+            }
+            Do::Nothing => {}
+        }
+        if open {
+            self.dialog = Some(Dialog::Conflicts { tab, sel });
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
         if self.about {
             let open = w11ui::chrome::dialog_window(
@@ -1699,6 +1933,7 @@ impl App {
         }
         let Some(d) = self.dialog.take() else { return };
         match d {
+            Dialog::Conflicts { tab, sel } => self.conflicts_dialog(ctx, tab, sel),
             Dialog::Worktrees(mut d) => {
                 use crate::manage::WorktreeOut as O;
                 let mut res = O::Nothing;
@@ -1928,9 +2163,19 @@ impl App {
                     ui.add_space(6.0);
                     let mut enter = false;
                     if let Some(v) = &mut p.value {
-                        let r = ui.add(egui::TextEdit::singleline(v).desired_width(f32::INFINITY));
+                        let out = egui::TextEdit::singleline(v)
+                            .desired_width(f32::INFINITY)
+                            .show(ui);
+                        let r = out.response;
                         if std::mem::take(&mut p.focus) {
                             r.request_focus();
+                            // a value given beforehand is selected: typing replaces it
+                            let mut st = out.state;
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(v.chars().count()),
+                            )));
+                            st.store(ui.ctx(), r.id);
                         }
                         enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     }
@@ -2295,6 +2540,7 @@ impl eframe::App for App {
         drop(tools);
         self.pending.extend(acts);
         self.pending.extend(out.into_iter().map(Act::Ui));
+        self.watch_conflicts();
         self.dialogs(&ctx);
         for a in std::mem::take(&mut self.pending) {
             self.run(&ctx, a);

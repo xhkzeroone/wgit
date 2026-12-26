@@ -21,7 +21,9 @@ pub enum RebaseOut {
 }
 
 impl RebaseDlg {
-    pub fn new(tab: String, base: Option<String>, mut oldest_first: Vec<Entry>) -> Self {
+    pub fn new(tab: String, base: Option<String>, oldest_first: Vec<Entry>) -> Self {
+        // fixup! / squash! commits already under the commit they name, as IntelliJ shows them
+        let mut oldest_first = crate::rewrite::autosquash(oldest_first);
         oldest_first.reverse();
         RebaseDlg {
             tab,

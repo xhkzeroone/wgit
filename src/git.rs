@@ -769,21 +769,17 @@ pub fn commit_detail(root: &Path, hash: &str) -> Result<CommitDetail, String> {
     if f.len() < 8 {
         return Err("unexpected git show output".into());
     }
-    let files = git(
-        root,
-        &[
-            "diff-tree",
-            "--no-commit-id",
-            "-r",
-            "-M",
-            "-z",
-            "--name-status",
-            "--root",
-            "-m",
-            "--first-parent",
-            hash,
-        ],
-    )?;
+    let mut args = vec![
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "-M",
+        "-z",
+        "--name-status",
+    ];
+    let revs = vs_first_parent(root, hash);
+    args.extend(revs.iter().map(String::as_str));
+    let files = git(root, &args)?;
     Ok(CommitDetail {
         hash: f[0].to_owned(),
         parents: f[1]
@@ -827,6 +823,28 @@ pub fn parse_name_status(out: &str) -> Vec<Change> {
     v
 }
 
+/// What `diff-tree` compares to show a commit: its first parent and it, or for a root commit
+/// `--root` and it. (`-m --first-parent` also diffs a merge against its other parents, so
+/// their changes would show up as the merge's.)
+pub fn vs_first_parent(root: &Path, hash: &str) -> Vec<String> {
+    let parent = format!("{hash}^");
+    if git(
+        root,
+        &[
+            "rev-parse",
+            "-q",
+            "--verify",
+            &format!("{parent}^{{commit}}"),
+        ],
+    )
+    .is_ok()
+    {
+        vec![parent, hash.to_owned()]
+    } else {
+        vec!["--root".into(), hash.to_owned()]
+    }
+}
+
 /// Patch of one file of a commit (against its first parent).
 pub fn commit_file_diff(
     root: &Path,
@@ -834,18 +852,10 @@ pub fn commit_file_diff(
     path: &str,
     orig: Option<&str>,
 ) -> Result<String, String> {
-    let mut args = vec![
-        "diff-tree",
-        "-p",
-        "-M",
-        "--root",
-        "-m",
-        "--first-parent",
-        "--no-commit-id",
-        hash,
-        "--",
-        path,
-    ];
+    let revs = vs_first_parent(root, hash);
+    let mut args = vec!["diff-tree", "--no-commit-id", "-p", "-M"];
+    args.extend(revs.iter().map(String::as_str));
+    args.extend(["--", path]);
     // whitespace options go before the revision
     for (k, f) in crate::diff::ws_flags().iter().enumerate() {
         args.insert(1 + k, f);
@@ -901,17 +911,10 @@ pub fn file_diff(root: &Path, f: &FileEntry, staged: bool) -> Result<String, Str
 pub fn stash_files(root: &Path, index: usize) -> Vec<(Change, String)> {
     let s = format!("stash@{{{index}}}");
     let mut v: Vec<(Change, String)> = vec![];
-    let tracked = [
-        "diff-tree",
-        "-r",
-        "-M",
-        "-z",
-        "--name-status",
-        "--no-commit-id",
-        "-m",
-        "--first-parent",
-        &s,
-    ];
+    // against its first parent only: a stash commit also has the index and the untracked
+    // files as parents, and `-m` would list the files once for each
+    let base = format!("{s}^");
+    let tracked = ["diff-tree", "-r", "-M", "-z", "--name-status", &base, &s];
     if let Ok(o) = git(root, &tracked) {
         v.extend(parse_name_status(&o).into_iter().map(|c| (c, s.clone())));
     }
@@ -1063,8 +1066,10 @@ mod log_tests {
         // a hash in the search box finds its commit
         let h = git_out(&d, "rev-parse HEAD~2");
         assert_eq!(subjects(&q(|q| q.text = String::new())).len(), 3);
-        let mut hq = LogQuery::default();
-        hq.text = h[..8].to_owned();
+        let hq = LogQuery {
+            text: h[..8].to_owned(),
+            ..Default::default()
+        };
         assert_eq!(subjects(&hq), ["Add cart"]);
     }
 
@@ -1073,5 +1078,75 @@ mod log_tests {
             .unwrap()
             .trim()
             .to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stash_files_lists_each_once() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-repos/stash");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let g = |a: &[&str]| {
+            let mut all = vec!["-c", "user.name=T", "-c", "user.email=t@example.com"];
+            all.extend_from_slice(a);
+            git(&d, &all).unwrap();
+        };
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(d.join("a.txt"), "one\n").unwrap();
+        std::fs::write(d.join("b.txt"), "b\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "a"]);
+        std::fs::write(d.join("a.txt"), "two\n").unwrap();
+        std::fs::write(d.join("new.txt"), "new\n").unwrap();
+        g(&["stash", "push", "-q", "--include-untracked"]);
+        let mut got: Vec<(char, String)> = stash_files(&d, 0)
+            .into_iter()
+            .map(|(c, _)| (c.status, c.path))
+            .collect();
+        got.sort();
+        assert_eq!(got, vec![('A', "new.txt".into()), ('M', "a.txt".into())]);
+    }
+
+    #[test]
+    fn merge_and_root_commits_against_first_parent() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-repos/merge");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let g = |a: &[&str]| {
+            let mut all = vec!["-c", "user.name=T", "-c", "user.email=t@example.com"];
+            all.extend_from_slice(a);
+            git(&d, &all).unwrap()
+        };
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(d.join("a.txt"), "a\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "root"]);
+        let root = g(&["rev-parse", "HEAD"]).trim().to_owned();
+        g(&["checkout", "-qb", "side"]);
+        std::fs::write(d.join("side.txt"), "side\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "side"]);
+        g(&["checkout", "-q", "main"]);
+        std::fs::write(d.join("main.txt"), "main\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "main"]);
+        g(&["merge", "-q", "--no-edit", "side"]);
+        let paths = |h: &str| -> Vec<String> {
+            commit_detail(&d, h)
+                .unwrap()
+                .files
+                .into_iter()
+                .map(|c| c.path)
+                .collect()
+        };
+        // the merge brought side.txt to main; main.txt came before it
+        assert_eq!(paths("HEAD"), vec!["side.txt".to_owned()]);
+        assert_eq!(paths(&root), vec!["a.txt".to_owned()]);
+        let p = commit_file_diff(&d, "HEAD", "side.txt", None).unwrap();
+        assert!(p.starts_with("diff --git") && p.contains("+side"), "{p}");
     }
 }
