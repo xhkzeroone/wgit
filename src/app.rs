@@ -58,14 +58,54 @@ enum Act {
     Terminal,
     /// Show the next file with conflicts in Changes.
     NextConflict,
+    CreatePatch,
+    ApplyPatchFile,
+    ApplyPatchClip,
+    Worktrees,
+    Remotes,
+    /// The repository's page on its host.
+    OpenWeb,
     Ui(UiAct),
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Work done off the UI thread for the app itself (not for a repository tab).
+enum Job {
+    /// A patch was made: copy it, or ask where to save it (as `name`).
+    Patch {
+        tab: String,
+        copy: bool,
+        name: String,
+    },
+    /// The clipboard was read, to apply it as a patch.
+    Clip { tab: String },
+}
+
+#[derive(Clone, Debug)]
 enum Pick {
     Open,
     Init,
     CloneDir,
+    /// A file or folder to filter History by.
+    LogPath {
+        tab: String,
+    },
+    /// Where to save a patch.
+    PatchSave {
+        tab: String,
+        patch: String,
+    },
+    PatchApply {
+        tab: String,
+    },
+    /// The folder of a new worktree.
+    WorktreeDir,
+}
+
+/// What kdialog asks for.
+enum PickMode {
+    Dir,
+    File,
+    Save(String),
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +154,10 @@ enum Dialog {
         text: String,
     },
     Rebase(crate::rebase_dlg::RebaseDlg),
+    Worktrees(crate::manage::WorktreeDlg),
+    Remotes(crate::manage::RemoteDlg),
+    CreatePatch(crate::manage::CreatePatchDlg),
+    ApplyPatch(crate::manage::ApplyPatchDlg),
 }
 
 pub struct App {
@@ -128,6 +172,7 @@ pub struct App {
     dialog: Option<Dialog>,
     about: bool,
     picker: Option<(Receiver<Option<PathBuf>>, Pick)>,
+    job: Option<(Receiver<Result<String, String>>, Job)>,
     saved: Option<WindowTabs>,
     recent: Vec<String>,
     first_frame: bool,
@@ -154,6 +199,7 @@ impl App {
             dialog: None,
             about: false,
             picker: None,
+            job: None,
             saved: None,
             recent: session::recent(),
             first_frame: true,
@@ -300,19 +346,27 @@ impl App {
     }
 
     fn pick_folder(&mut self, title: &str, pick: Pick) {
+        self.pick(title, PickMode::Dir, None, pick);
+    }
+
+    /// Ask kdialog for a folder or file, off the UI thread; `poll_picker` takes the answer.
+    fn pick(&mut self, title: &str, mode: PickMode, start: Option<PathBuf>, pick: Pick) {
         let (tx, rx) = channel();
         let title = title.to_owned();
-        let start = self
-            .active_repo()
-            .map(|r| r.path().to_path_buf())
-            .unwrap_or_else(home);
+        let start = start.unwrap_or_else(|| {
+            self.active_repo()
+                .map(|r| r.path().to_path_buf())
+                .unwrap_or_else(home)
+        });
         std::thread::spawn(move || {
-            let out = std::process::Command::new("kdialog")
-                .arg("--title")
-                .arg(&title)
-                .arg("--getexistingdirectory")
-                .arg(&start)
-                .output();
+            let mut c = std::process::Command::new("kdialog");
+            c.arg("--title").arg(&title);
+            match mode {
+                PickMode::Dir => c.arg("--getexistingdirectory").arg(&start),
+                PickMode::File => c.arg("--getopenfilename").arg(&start),
+                PickMode::Save(name) => c.arg("--getsavefilename").arg(start.join(name)),
+            };
+            let out = c.output();
             let p = out
                 .ok()
                 .filter(|o| o.status.success())
@@ -323,11 +377,115 @@ impl App {
         self.picker = Some((rx, pick));
     }
 
-    fn poll_picker(&mut self, ctx: &egui::Context) {
-        let Some((rx, pick)) = &self.picker else {
+    fn start_job(&mut self, job: Job, f: impl FnOnce() -> Result<String, String> + Send + 'static) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        self.job = Some((rx, job));
+    }
+
+    fn poll_job(&mut self, ctx: &egui::Context) {
+        let Some((rx, _)) = &self.job else { return };
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+            Err(_) => Err(tr!("error.title")),
+        };
+        let Some((_, job)) = self.job.take() else {
             return;
         };
-        let pick = *pick;
+        match (job, r) {
+            (
+                Job::Patch {
+                    tab, copy: true, ..
+                },
+                Ok(patch),
+            ) => {
+                ctx.copy_text(patch);
+                if let Some(r) = self.repo_by_id(&tab) {
+                    r.notice = Some((tr!("patch.copied"), std::time::Instant::now()));
+                }
+            }
+            (
+                Job::Patch {
+                    tab,
+                    copy: false,
+                    name,
+                },
+                Ok(patch),
+            ) => {
+                let start = self.repo_by_id(&tab).map(|r| r.root.clone());
+                self.pick(
+                    &tr!("patch.save_title"),
+                    PickMode::Save(name),
+                    start,
+                    Pick::PatchSave { tab, patch },
+                );
+            }
+            (Job::Clip { tab }, Ok(text)) => {
+                let source = if text.is_empty() {
+                    tr!("patch.clipboard_empty")
+                } else {
+                    tr!("patch.from_clipboard")
+                };
+                self.apply_patch_dialog(tab, text, source);
+            }
+            (_, Err(e)) => {
+                self.dialog = Some(Dialog::Message {
+                    title: tr!("patch.create_title"),
+                    text: e,
+                })
+            }
+        }
+    }
+
+    fn changes_patch(&mut self, tab: String, files: Vec<(String, bool)>, copy: bool) {
+        let Some(r) = self.repo_by_id(&tab) else {
+            return;
+        };
+        let root = r.root.clone();
+        let name = match files.as_slice() {
+            [(p, _)] => format!("{}.patch", p.rsplit('/').next().unwrap_or(p)),
+            _ => "changes.patch".into(),
+        };
+        self.start_job(Job::Patch { tab, copy, name }, move || {
+            crate::patch::from_changes(&root, &files)
+        });
+    }
+
+    fn apply_patch_dialog(&mut self, tab: String, text: String, source: String) {
+        let Some(r) = self.repo_by_id(&tab) else {
+            return;
+        };
+        let root = r.root.clone();
+        self.dialog = Some(Dialog::ApplyPatch(crate::manage::ApplyPatchDlg::new(
+            tab, root, text, source,
+        )));
+    }
+
+    fn open_web(&mut self, target: views::WebTarget) {
+        let Some(r) = self.active_repo() else { return };
+        let Some(w) = r.web() else { return };
+        let url = match target {
+            views::WebTarget::Repo => w.base.clone(),
+            views::WebTarget::Commit(h) => w.commit(&h),
+            views::WebTarget::Branch(b) => match r.web_branch(&b) {
+                Some(b) => w.branch(&b),
+                None => return,
+            },
+            views::WebTarget::File { rev, path } => w.file(&rev, &path),
+        };
+        open_external(Path::new(&url));
+    }
+
+    fn poll_picker(&mut self, ctx: &egui::Context) {
+        let Some((rx, _)) = &self.picker else {
+            return;
+        };
         let r = match rx.try_recv() {
             Ok(r) => r,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -336,7 +494,9 @@ impl App {
             }
             Err(_) => None,
         };
-        self.picker = None;
+        let Some((_, pick)) = self.picker.take() else {
+            return;
+        };
         let Some(p) = r else { return };
         match pick {
             Pick::Open => {
@@ -363,6 +523,49 @@ impl App {
             Pick::CloneDir => {
                 if let Some(Dialog::Clone(c)) = &mut self.dialog {
                     c.parent = p.to_string_lossy().into_owned();
+                }
+            }
+            Pick::LogPath { tab } => {
+                if let Some(r) = self.repo_by_id(&tab) {
+                    match p.strip_prefix(&r.root) {
+                        Ok(rel) => {
+                            let rel = rel.to_string_lossy().into_owned();
+                            r.log_path = Some(rel).filter(|s| !s.is_empty());
+                            r.load_log();
+                        }
+                        Err(_) => {
+                            let text = tr!("error.outside_repo", path = p.display());
+                            self.dialog = Some(Dialog::Message {
+                                title: tr!("error.title"),
+                                text,
+                            });
+                        }
+                    }
+                }
+            }
+            Pick::PatchSave { tab, patch } => {
+                let text = match std::fs::write(&p, patch) {
+                    Ok(()) => tr!("patch.saved", path = p.display()),
+                    Err(e) => e.to_string(),
+                };
+                let _ = tab;
+                self.dialog = Some(Dialog::Message {
+                    title: tr!("patch.create_title"),
+                    text,
+                });
+            }
+            Pick::PatchApply { tab } => match std::fs::read_to_string(&p) {
+                Ok(text) => self.apply_patch_dialog(tab, text, p.display().to_string()),
+                Err(e) => {
+                    self.dialog = Some(Dialog::Message {
+                        title: tr!("error.title"),
+                        text: e.to_string(),
+                    })
+                }
+            },
+            Pick::WorktreeDir => {
+                if let Some(Dialog::Worktrees(w)) = &mut self.dialog {
+                    w.new_path = p.to_string_lossy().into_owned();
                 }
             }
         }
@@ -439,6 +642,63 @@ impl App {
                     }
                 }
             }
+            Act::CreatePatch => {
+                let Some(t) = self.tabs.get(self.active).map(|t| t.id.clone()) else {
+                    return;
+                };
+                let Some(r) = self.active_repo() else { return };
+                let files: Vec<(String, bool, bool)> = r
+                    .files()
+                    .filter(|f| f.kind != crate::git::Kind::Conflict)
+                    .map(|f| (f.path.clone(), f.kind == crate::git::Kind::Untracked, true))
+                    .fold(vec![], |mut v: Vec<(String, bool, bool)>, f| {
+                        if !v.iter().any(|x| x.0 == f.0) {
+                            v.push(f);
+                        }
+                        v
+                    });
+                self.dialog = Some(Dialog::CreatePatch(crate::manage::CreatePatchDlg {
+                    tab: t,
+                    files,
+                }));
+            }
+            Act::ApplyPatchFile => {
+                let Some(t) = self.tabs.get(self.active).map(|t| t.id.clone()) else {
+                    return;
+                };
+                let start = self.active_repo().map(|r| r.root.clone());
+                self.pick(
+                    &tr!("patch.open_title"),
+                    PickMode::File,
+                    start,
+                    Pick::PatchApply { tab: t },
+                );
+            }
+            Act::ApplyPatchClip => {
+                let Some(t) = self.tabs.get(self.active).map(|t| t.id.clone()) else {
+                    return;
+                };
+                self.start_job(Job::Clip { tab: t }, || {
+                    Ok(crate::patch::clipboard().unwrap_or_default())
+                });
+            }
+            Act::Worktrees => {
+                let Some(t) = self.tabs.get(self.active).map(|t| t.id.clone()) else {
+                    return;
+                };
+                let Some(r) = self.active_repo() else { return };
+                let root = r.root.clone();
+                self.dialog = Some(Dialog::Worktrees(crate::manage::WorktreeDlg::new(t, root)));
+            }
+            Act::Remotes => {
+                let Some(t) = self.tabs.get(self.active).map(|t| t.id.clone()) else {
+                    return;
+                };
+                let Some(r) = self.active_repo() else { return };
+                let root = r.root.clone();
+                self.dialog = Some(Dialog::Remotes(crate::manage::RemoteDlg::new(t, root)));
+            }
+            Act::OpenWeb => self.open_web(views::WebTarget::Repo),
             Act::Terminal => {
                 if let Some(r) = self.active_repo() {
                     open_terminal(&r.root.clone());
@@ -617,6 +877,15 @@ impl App {
                     r.open_compare(from, to, path);
                 }
             }
+            UiAct::PickLogPath { folder } => {
+                let start = self.active_repo().map(|r| r.root.clone());
+                let (title, mode) = if folder {
+                    (tr!("log.pick_folder"), PickMode::Dir)
+                } else {
+                    (tr!("log.pick_file"), PickMode::File)
+                };
+                self.pick(&title, mode, start, Pick::LogPath { tab });
+            }
             UiAct::Open(p) => open_external(&p),
             UiAct::ShowInFolder(p) => show_in_folder(&p),
             UiAct::FileHistory(p) => {
@@ -638,6 +907,20 @@ impl App {
             }
             UiAct::Terminal(p) => open_terminal(&p),
             UiAct::Copy(s) => ctx.copy_text(s),
+            UiAct::CommitPatch {
+                hash,
+                subject,
+                copy,
+            } => {
+                let Some(r) = self.active_repo() else { return };
+                let root = r.root.clone();
+                let name = crate::patch::commit_file_name(&subject);
+                self.start_job(Job::Patch { tab, copy, name }, move || {
+                    crate::patch::from_commit(&root, &hash)
+                });
+            }
+            UiAct::ChangesPatch { files, copy } => self.changes_patch(tab, files, copy),
+            UiAct::OpenWeb(t) => self.open_web(t),
         }
     }
 
@@ -916,6 +1199,7 @@ impl App {
             })
             .unwrap_or_default();
         let dirty = r.is_some_and(|r| r.files().next().is_some());
+        let web_host = r.and_then(|r| r.web()).map(|w| w.host.name());
         let idle = progress.is_none();
         let gitact = |a: GitAct| Act::Ui(UiAct::Git(a));
         let mut merge_items = vec![];
@@ -1027,7 +1311,7 @@ impl App {
                 "application-exit",
             ),
         ]);
-        let gitmenu = vec![
+        let mut gitmenu = vec![
             it(
                 tr!("menu.commit"),
                 Act::FocusCommit,
@@ -1091,6 +1375,13 @@ impl App {
             .enabled(repo && idle),
             it(tr!("bar.push_tags"), git(GitAct::PushTags), &[], "").enabled(repo),
             MenuItem::separator(),
+            it(tr!("menu.create_patch"), Act::CreatePatch, &[], "").enabled(repo && dirty),
+            it(tr!("menu.apply_patch"), Act::ApplyPatchFile, &[], "").enabled(repo),
+            it(tr!("menu.apply_patch_clip"), Act::ApplyPatchClip, &[], "").enabled(repo),
+            MenuItem::separator(),
+            it(tr!("menu.worktrees"), Act::Worktrees, &[], "").enabled(repo),
+            it(tr!("menu.remotes"), Act::Remotes, &[], "").enabled(repo),
+            MenuItem::separator(),
             MenuItem::submenu(tr!("menu.conflicts"), conflict_items)
                 .enabled(repo && (progress.is_some() || !conflicts.is_empty())),
             MenuItem::separator(),
@@ -1103,6 +1394,22 @@ impl App {
             )
             .enabled(repo),
         ];
+        // only where the remote's web pages are known
+        if let Some(h) = web_host {
+            let at = gitmenu
+                .iter()
+                .position(|m| m.label == tr!("menu.remotes"))
+                .map_or(gitmenu.len(), |i| i + 1);
+            gitmenu.insert(
+                at,
+                it(
+                    tr!("menu.open_web", host = h),
+                    Act::OpenWeb,
+                    &[],
+                    "internet-web-browser",
+                ),
+            );
+        }
         let v = |label: String, x: View, key: &str| {
             it(label, Act::View(x), &["Alt", key], "")
                 .enabled(repo)
@@ -1340,6 +1647,130 @@ impl App {
         }
         let Some(d) = self.dialog.take() else { return };
         match d {
+            Dialog::Worktrees(mut d) => {
+                use crate::manage::WorktreeOut as O;
+                let mut res = O::Nothing;
+                let (busy, branches) = match self.repo_by_id(&d.tab) {
+                    Some(r) => (
+                        r.busy.is_some(),
+                        r.refs.local().map(|b| b.name.clone()).collect::<Vec<_>>(),
+                    ),
+                    None => (false, vec![]),
+                };
+                if d.waiting && !busy {
+                    d.waiting = false;
+                    d.reload();
+                }
+                let open = w11ui::chrome::dialog_window(
+                    ctx,
+                    "worktrees",
+                    &tr!("worktree.title"),
+                    [640.0, 440.0],
+                    |ui| {
+                        res = d.ui(ui, &branches);
+                    },
+                );
+                match res {
+                    O::Close => return,
+                    O::Open(p) => {
+                        self.open_path(ctx, &p, false);
+                    }
+                    O::Browse => {
+                        let start = std::path::Path::new(&d.new_path)
+                            .parent()
+                            .map(|p| p.to_path_buf());
+                        self.dialog = Some(Dialog::Worktrees(d));
+                        self.pick(
+                            &tr!("worktree.folder"),
+                            PickMode::Dir,
+                            start,
+                            Pick::WorktreeDir,
+                        );
+                        return;
+                    }
+                    O::Git(a) => {
+                        if let Some(r) = self.repo_by_id(&d.tab) {
+                            ops::run(r, a);
+                        }
+                    }
+                    O::Nothing => {}
+                }
+                if open {
+                    self.dialog = Some(Dialog::Worktrees(d));
+                }
+            }
+            Dialog::Remotes(mut d) => {
+                use crate::manage::RemoteOut as O;
+                let mut res = O::Nothing;
+                let busy = self.repo_by_id(&d.tab).is_some_and(|r| r.busy.is_some());
+                if d.waiting && !busy {
+                    d.waiting = false;
+                    d.reload();
+                }
+                let open = w11ui::chrome::dialog_window(
+                    ctx,
+                    "remotes",
+                    &tr!("remote.title"),
+                    [620.0, 400.0],
+                    |ui| {
+                        res = d.ui(ui);
+                    },
+                );
+                match res {
+                    O::Close => return,
+                    O::Git(a) => {
+                        if let Some(r) = self.repo_by_id(&d.tab) {
+                            ops::run(r, a);
+                        }
+                    }
+                    O::Nothing => {}
+                }
+                if open {
+                    self.dialog = Some(Dialog::Remotes(d));
+                }
+            }
+            Dialog::CreatePatch(mut d) => {
+                use crate::manage::CreateOut as O;
+                let mut res = O::Nothing;
+                let open = w11ui::chrome::dialog_window(
+                    ctx,
+                    "patch_create",
+                    &tr!("patch.create_title"),
+                    [520.0, 420.0],
+                    |ui| {
+                        res = d.ui(ui);
+                    },
+                );
+                match res {
+                    O::Close => {}
+                    O::Make { files, copy } => self.changes_patch(d.tab.clone(), files, copy),
+                    O::Nothing if open => self.dialog = Some(Dialog::CreatePatch(d)),
+                    O::Nothing => {}
+                }
+            }
+            Dialog::ApplyPatch(mut d) => {
+                use crate::manage::ApplyOut as O;
+                let mut res = O::Nothing;
+                let open = w11ui::chrome::dialog_window(
+                    ctx,
+                    "patch_apply",
+                    &tr!("patch.apply_title"),
+                    [700.0, 520.0],
+                    |ui| {
+                        res = d.ui(ui);
+                    },
+                );
+                match res {
+                    O::Close => {}
+                    O::Git(a) => {
+                        if let Some(r) = self.repo_by_id(&d.tab) {
+                            ops::run(r, a);
+                        }
+                    }
+                    O::Nothing if open => self.dialog = Some(Dialog::ApplyPatch(d)),
+                    O::Nothing => {}
+                }
+            }
             Dialog::Rebase(mut d) => {
                 let mut res = crate::rebase_dlg::RebaseOut::Nothing;
                 let open = w11ui::chrome::dialog_window(
@@ -1778,6 +2209,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs(5));
         }
         self.poll_picker(&ctx);
+        self.poll_job(&ctx);
         self.handle_dnd(&ctx);
         if self.dialog.is_none() {
             self.shortcuts(&ctx);

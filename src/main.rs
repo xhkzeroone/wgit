@@ -12,13 +12,17 @@ mod diff;
 mod gicons;
 mod git;
 mod graph;
+mod manage;
 mod merge;
 mod ops;
+mod patch;
+mod prefs;
 mod rebase_dlg;
 mod repo;
 mod rewrite;
 mod session;
 mod views;
+mod web;
 
 fn usage() {
     println!(

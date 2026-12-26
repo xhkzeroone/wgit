@@ -12,6 +12,8 @@ Terminal on Windows 11. Its Git features follow [OpenGit](https://github.com/mhu
 | ![Merge editor](docs/screenshots/merge.png) | ![Interactive rebase dialog](docs/screenshots/rebase.png) |
 | Comparing two branches | Blame |
 | ![Compare main with a branch](docs/screenshots/compare.png) | ![Blame](docs/screenshots/blame.png) |
+| History filtered by file, choosing users | Commit menu: patches, open on GitHub, rewriting |
+| ![History filters](docs/screenshots/filters.png) | ![Commit menu](docs/screenshots/commit-menu.png) |
 
 ## Features
 
@@ -19,8 +21,11 @@ Terminal on Windows 11. Its Git features follow [OpenGit](https://github.com/mhu
   window to merge it there. The tabs of the last session open again at start.
 - **Changes**: staged / unstaged / untracked / conflicted files, stage and unstage files or single
   hunks, discard files or hunks, commit (amend, sign-off, skip hooks), commit and push.
-- **History**: commit graph of all branches (or one branch, remote branch or tag), filter by
-  message, author or hash, commit details with the changed files and their diffs; checkout,
+- **History**: commit graph of all branches (or one branch, remote branch or tag), filtered by
+  Git itself, not only among the commits loaded: users (several at once), date (last 24 hours,
+  7 days, 30 days, year, or a range), file or folder, message or hash (regular expression and
+  match case); topological or commit date order; author, date and hash columns shown or hidden
+  (remembered). Commit details with the changed files and their diffs; checkout,
   new branch or tag here, cherry-pick, revert, reset (soft, mixed, hard). Ctrl+click selects a
   second commit; Ctrl+G goes to a hash, branch or tag; go to the parent or child commit.
 - **Rewriting history**: edit a commit message, fixup or squash into a commit (the message is
@@ -43,6 +48,14 @@ Terminal on Windows 11. Its Git features follow [OpenGit](https://github.com/mhu
   result, then apply.
 - **Files**: history of a file (following renames), blame at any commit, get the version of a
   file from a commit, the version before it, or from a stash.
+- **Patches**: create a patch from chosen changed files or from a commit (`git format-patch`),
+  save it or copy it to the clipboard; apply a patch from a file or the clipboard to the working
+  tree, the index, or as commits (`git am`), checked first, with Git's message when it does not
+  apply.
+- **Worktrees**: list, add (new branch, existing branch or detached; the folder chosen with
+  `kdialog`), open in a new tab, remove, prune. **Remotes**: list, add, remove, rename, change URL.
+- **Open on the web**: the repository, a commit, a branch or a file on GitHub, GitLab,
+  Gitea / Codeberg or Bitbucket, the address worked out from the remote; hidden when it cannot be.
 - **Stashes**: stash (with untracked files), apply, pop, drop, branch from a stash; the files of
   a stash and their diffs.
 - **Console**: every Git command WGit ran and its output.

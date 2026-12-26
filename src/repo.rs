@@ -50,6 +50,7 @@ enum Msg {
     Status(Result<Status, String>),
     Refs(Result<Refs, String>),
     Log(u64, Result<Vec<Commit>, String>),
+    Authors(Vec<String>),
     Detail(String, Result<CommitDetail, String>),
     Diff(DiffKey, Result<String, String>),
     Op {
@@ -66,6 +67,49 @@ enum Msg {
 }
 
 /// Runs the git commands of one operation and keeps them for the console.
+/// The date filter of History.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateRange {
+    Any,
+    Day,
+    Week,
+    Month,
+    Year,
+    Custom,
+}
+
+impl DateRange {
+    pub const ALL: [DateRange; 6] = [
+        DateRange::Any,
+        DateRange::Day,
+        DateRange::Week,
+        DateRange::Month,
+        DateRange::Year,
+        DateRange::Custom,
+    ];
+
+    pub fn label(self) -> String {
+        match self {
+            DateRange::Any => tr!("log.date_any"),
+            DateRange::Day => tr!("log.date_day"),
+            DateRange::Week => tr!("log.date_week"),
+            DateRange::Month => tr!("log.date_month"),
+            DateRange::Year => tr!("log.date_year"),
+            DateRange::Custom => tr!("log.date_custom"),
+        }
+    }
+
+    fn since(self) -> Option<&'static str> {
+        match self {
+            DateRange::Day => Some("24 hours ago"),
+            DateRange::Week => Some("7 days ago"),
+            DateRange::Month => Some("30 days ago"),
+            DateRange::Year => Some("1 year ago"),
+            _ => None,
+        }
+    }
+}
+
 pub struct Runner {
     pub root: PathBuf,
     pub ran: Vec<Ran>,
@@ -113,8 +157,21 @@ pub struct RepoTab {
     /// Only this branch in the history (`None` = all).
     pub log_branch: Option<String>,
     pub log_filter: String,
-    /// History of one file only.
+    /// History of one file or folder only.
     pub log_path: Option<String>,
+    /// Only commits of these authors.
+    pub log_authors: Vec<String>,
+    pub log_dates: DateRange,
+    /// The custom range, as typed (`2026-01-31`).
+    pub log_since: String,
+    pub log_until: String,
+    pub log_regex: bool,
+    pub log_case: bool,
+    /// When the search text last changed: the history is read again a moment later.
+    pub log_typed: Option<std::time::Instant>,
+    /// Everyone who wrote a commit, for the author filter (most commits first).
+    pub authors: Vec<String>,
+    authors_loaded: bool,
     /// Second commit picked with Ctrl+click, for Compare versions.
     pub sel_commit2: Option<String>,
     /// Comparing two revisions, shown over the current view; the file to pick once loaded.
@@ -194,6 +251,15 @@ impl RepoTab {
             sel_stash: None,
             merge: None,
             log_path: None,
+            log_authors: vec![],
+            log_dates: DateRange::Any,
+            log_since: String::new(),
+            log_until: String::new(),
+            log_regex: false,
+            log_case: false,
+            log_typed: None,
+            authors: vec![],
+            authors_loaded: false,
             sel_commit2: None,
             compare: None,
             compare_loading: false,
@@ -261,8 +327,91 @@ impl RepoTab {
         self.log_loaded = true;
         let (root, generation, limit) = (self.root.clone(), self.log_gen, self.log_limit);
         let revs: Vec<String> = self.log_branch.iter().cloned().collect();
-        let path = self.log_path.clone();
-        self.spawn(move || Msg::Log(generation, git::log(&root, &revs, limit, path.as_deref())));
+        let q = self.log_query();
+        self.spawn(move || Msg::Log(generation, git::log(&root, &revs, limit, &q)));
+    }
+
+    pub fn log_query(&self) -> git::LogQuery {
+        let custom = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+        let (since, until) = match self.log_dates {
+            DateRange::Any => (None, None),
+            DateRange::Custom => (custom(&self.log_since), custom(&self.log_until)),
+            r => (r.since().map(str::to_owned), None),
+        };
+        git::LogQuery {
+            authors: self.log_authors.clone(),
+            since,
+            until,
+            path: self.log_path.clone(),
+            text: self.log_filter.clone(),
+            regex: self.log_regex,
+            case: self.log_case,
+            date_order: crate::prefs::log_view().date_order,
+        }
+    }
+
+    /// Read the authors once, for the author filter.
+    pub fn load_authors(&mut self) {
+        if std::mem::replace(&mut self.authors_loaded, true) {
+            return;
+        }
+        let root = self.root.clone();
+        self.spawn(move || Msg::Authors(git::authors(&root)));
+    }
+
+    /// The web pages of the repository: the remote of the current branch's upstream, else
+    /// `origin`, else the first remote.
+    pub fn web(&self) -> Option<crate::web::Web> {
+        self.web_remote().map(|r| r.1)
+    }
+
+    /// The remote whose pages to open: the current branch's upstream remote, then origin,
+    /// then any other, the first whose host is known.
+    fn web_remote(&self) -> Option<(&str, crate::web::Web)> {
+        let up = self
+            .refs
+            .local()
+            .find(|b| b.head)
+            .and_then(|b| b.upstream.clone());
+        let by_up = up.and_then(|u| {
+            self.refs
+                .urls
+                .iter()
+                .filter(|(n, _)| u.starts_with(&format!("{n}/")))
+                .max_by_key(|(n, _)| n.len())
+        });
+        let origin = self.refs.urls.iter().find(|(n, _)| n == "origin");
+        by_up
+            .into_iter()
+            .chain(origin)
+            .chain(self.refs.urls.iter())
+            .find_map(|(n, u)| crate::web::from_remote(u).map(|w| (n.as_str(), w)))
+    }
+
+    /// The name of a branch on the web page's remote: a remote branch of that remote without
+    /// the remote's name, a local branch by its upstream there.
+    pub fn web_branch(&self, name: &str) -> Option<String> {
+        let (remote, _) = self.web_remote()?;
+        let b = self.refs.branches.iter().find(|b| b.name == name)?;
+        let full = if b.remote {
+            name.to_owned()
+        } else {
+            b.upstream.clone()?
+        };
+        full.strip_prefix(&format!("{remote}/")).map(str::to_owned)
+    }
+
+    /// Typing in the search box: read the history again once the typing stops.
+    pub fn poll_typed(&mut self) {
+        if let Some(t) = self.log_typed {
+            let wait = std::time::Duration::from_millis(400);
+            if t.elapsed() >= wait {
+                self.log_typed = None;
+                self.load_log();
+            } else {
+                self.ctx.request_repaint_after(wait - t.elapsed());
+            }
+        }
     }
 
     pub fn select_commit(&mut self, hash: &str) {
@@ -515,6 +664,7 @@ impl RepoTab {
                         }
                     }
                 }
+                Msg::Authors(a) => self.authors = a,
                 Msg::Detail(h, r) => {
                     if self.sel_commit.as_deref() == Some(h.as_str()) {
                         match r {

@@ -400,6 +400,8 @@ pub struct Refs {
     pub branches: Vec<Branch>,
     pub tags: Vec<String>,
     pub remotes: Vec<String>,
+    /// Remote -> fetch URL.
+    pub urls: Vec<(String, String)>,
     pub stashes: Vec<Stash>,
 }
 
@@ -474,6 +476,7 @@ pub fn refs(root: &Path) -> Result<Refs, String> {
             }
         }
     }
+    r.urls = remotes(root);
     Ok(r)
 }
 
@@ -494,34 +497,194 @@ pub struct Commit {
 
 /// `revs` empty = all branches.
 /// `path`: only commits that touched this file, following renames.
+/// What History asks git for, beyond the branch.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogQuery {
+    /// Author names; any of them.
+    pub authors: Vec<String>,
+    /// Git dates (`7 days ago`, `2026-01-31`).
+    pub since: Option<String>,
+    pub until: Option<String>,
+    /// A file or folder.
+    pub path: Option<String>,
+    /// Text in the message, or a hash.
+    pub text: String,
+    pub regex: bool,
+    pub case: bool,
+    /// By commit date instead of topology.
+    pub date_order: bool,
+}
+
+impl LogQuery {
+    /// Filters that leave out commits, so the graph's lines would not join.
+    pub fn narrows(&self) -> bool {
+        !self.authors.is_empty()
+            || self.since.is_some()
+            || self.until.is_some()
+            || !self.text.trim().is_empty()
+    }
+}
+
+/// `s` as a regular expression matching itself.
+fn regex_escape(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        if "\\.^$*+?()[]{}|".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
+}
+
 pub fn log(
     root: &Path,
     revs: &[String],
     limit: usize,
-    path: Option<&str>,
+    q: &LogQuery,
 ) -> Result<Vec<Commit>, String> {
     let fmt = format!("--format=%H{FS}%P{FS}%an{FS}%ae{FS}%at{FS}%D{FS}%s{RS}");
     let n = format!("-n{limit}");
-    let mut args = vec!["log", "--topo-order", "--decorate=full", &fmt, &n];
-    if path.is_some() {
-        // rewrite parents so the graph of the file's history stays connected
-        args.extend(["--follow", "--parents"]);
+    let order = if q.date_order {
+        "--date-order"
+    } else {
+        "--topo-order"
+    };
+    let mut args: Vec<String> = ["log", order, "--decorate=full", &fmt, &n]
+        .map(String::from)
+        .to_vec();
+    let path = q.path.as_deref().filter(|p| !p.is_empty());
+    if let Some(p) = path {
+        // parents rewritten to the commits shown, so the graph stays connected
+        args.push("--parents".into());
+        // a file: through its renames
+        if root.join(p).is_file() {
+            args.push("--follow".into());
+        }
     }
-    let revs: Vec<&str> = revs.iter().map(String::as_str).collect();
+    for a in &q.authors {
+        args.push(format!("--author={}", regex_escape(a)));
+    }
+    if let Some(d) = &q.since {
+        args.push(format!("--since={d}"));
+    }
+    if let Some(d) = &q.until {
+        args.push(format!("--until={d}"));
+    }
+    let text = q.text.trim();
+    if !text.is_empty() {
+        args.push(format!("--grep={text}"));
+        args.push(
+            if q.regex {
+                "--extended-regexp"
+            } else {
+                "--fixed-strings"
+            }
+            .into(),
+        );
+        if !q.case {
+            args.push("--regexp-ignore-case".into());
+        }
+    }
     if revs.is_empty() {
-        args.extend(["--branches", "--remotes", "--tags"]);
+        args.extend(["--branches", "--remotes", "--tags"].map(String::from));
         // HEAD too (detached), unless the current branch has no commit yet
         if run(root, &["rev-parse", "--verify", "-q", "HEAD"], None).ok {
-            args.push("HEAD");
+            args.push("HEAD".into());
         }
     } else {
-        args.extend(revs.iter());
+        args.extend(revs.iter().cloned());
     }
-    args.push("--");
+    args.push("--".into());
     if let Some(p) = path {
-        args.push(p);
+        args.push(p.to_owned());
     }
-    let out = match git(root, &args) {
+    let mut v = log_run(root, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    // a hash typed in the search box: that commit first
+    if (4..=40).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let spec = format!("{text}^{{commit}}");
+        if let Some(h) = git(root, &["rev-parse", "--verify", "-q", &spec])
+            .ok()
+            .map(|h| h.trim().to_owned())
+            && !v.iter().any(|c| c.hash == h)
+            && let Ok(mut one) = log_run(root, &["log", "-1", "--decorate=full", &fmt, &h, "--"])
+        {
+            one.append(&mut v);
+            v = one;
+        }
+    }
+    Ok(v)
+}
+
+/// A worktree of the repository (`git worktree list`).
+#[derive(Clone, Debug, Default)]
+pub struct Worktree {
+    pub path: String,
+    pub head: String,
+    /// `None` = detached HEAD.
+    pub branch: Option<String>,
+    pub main: bool,
+    pub bare: bool,
+    pub locked: bool,
+    /// Its folder is gone: `prune` would remove it.
+    pub prunable: bool,
+}
+
+pub fn worktrees(root: &Path) -> Result<Vec<Worktree>, String> {
+    let out = git(root, &["worktree", "list", "--porcelain"])?;
+    let mut v: Vec<Worktree> = vec![];
+    for block in out.split("\n\n") {
+        let mut w = Worktree {
+            main: v.is_empty(),
+            ..Default::default()
+        };
+        for l in block.lines() {
+            let (k, val) = l.split_once(' ').unwrap_or((l, ""));
+            match k {
+                "worktree" => w.path = val.to_owned(),
+                "HEAD" => w.head = val.to_owned(),
+                "branch" => {
+                    w.branch = Some(val.strip_prefix("refs/heads/").unwrap_or(val).to_owned())
+                }
+                "bare" => w.bare = true,
+                "locked" => w.locked = true,
+                "prunable" => w.prunable = true,
+                _ => {}
+            }
+        }
+        if !w.path.is_empty() {
+            v.push(w);
+        }
+    }
+    Ok(v)
+}
+
+/// Remotes and their fetch URLs.
+pub fn remotes(root: &Path) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = vec![];
+    for l in git(root, &["remote", "-v"]).unwrap_or_default().lines() {
+        let mut f = l.split_whitespace();
+        if let (Some(n), Some(u), Some("(fetch)")) = (f.next(), f.next(), f.next())
+            && !v.iter().any(|(m, _)| m == n)
+        {
+            v.push((n.to_owned(), u.to_owned()));
+        }
+    }
+    v
+}
+
+/// Authors of the commits of all branches, most commits first.
+pub fn authors(root: &Path) -> Vec<String> {
+    git(root, &["shortlog", "-sn", "--all", "--no-merges"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().split_once('\t').map(|(_, n)| n.trim().to_owned()))
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+fn log_run(root: &Path, args: &[&str]) -> Result<Vec<Commit>, String> {
+    let out = match git(root, args) {
         Ok(o) => o,
         // empty repository: no commits yet
         Err(e)
@@ -809,4 +972,99 @@ pub fn identity(root: &Path) -> String {
     let n = git(root, &["config", "user.name"]).unwrap_or_default();
     let e = git(root, &["config", "user.email"]).unwrap_or_default();
     format!("{} <{}>", n.trim(), e.trim())
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn query_filters() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-repos/log");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("docs")).unwrap();
+        let git = |a: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .args(a)
+                    .current_dir(&d)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (who, msg, file) in [
+            ("Ann", "Add cart", "cart.rs"),
+            ("Bob", "Fix CART total", "docs/a.md"),
+            ("Ann", "Docs (v2)", "docs/b.md"),
+        ] {
+            std::fs::write(d.join(file), msg).unwrap();
+            git(&["add", "."]);
+            git(&[
+                "-c",
+                &format!("user.name={who}"),
+                "-c",
+                "user.email=x@example.com",
+                "commit",
+                "-qm",
+                msg,
+            ]);
+        }
+        let subjects = |q: &LogQuery| -> Vec<String> {
+            log(&d, &[], 100, q)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.subject)
+                .collect()
+        };
+        let q = |f: fn(&mut LogQuery)| {
+            let mut q = LogQuery::default();
+            f(&mut q);
+            q
+        };
+        assert_eq!(
+            subjects(&q(|q| q.authors = vec!["Bob".into()])),
+            ["Fix CART total"]
+        );
+        assert_eq!(subjects(&q(|q| q.text = "cart".into())).len(), 2);
+        assert_eq!(
+            subjects(&q(|q| {
+                q.text = "cart".into();
+                q.case = true
+            })),
+            ["Add cart"]
+        );
+        // not a regex unless asked: the brackets are plain text
+        assert_eq!(subjects(&q(|q| q.text = "(v2)".into())), ["Docs (v2)"]);
+        assert_eq!(
+            subjects(&q(|q| {
+                q.text = "^(Add|Fix)".into();
+                q.regex = true
+            }))
+            .len(),
+            2
+        );
+        assert_eq!(subjects(&q(|q| q.path = Some("docs".into()))).len(), 2);
+        assert_eq!(
+            subjects(&q(|q| q.since = Some("1 hour ago".into()))).len(),
+            3
+        );
+        assert_eq!(authors(&d), ["Ann", "Bob"]);
+        // a hash in the search box finds its commit
+        let h = git_out(&d, "rev-parse HEAD~2");
+        assert_eq!(subjects(&q(|q| q.text = String::new())).len(), 3);
+        let mut hq = LogQuery::default();
+        hq.text = h[..8].to_owned();
+        assert_eq!(subjects(&hq), ["Add cart"]);
+    }
+
+    fn git_out(d: &Path, a: &str) -> String {
+        git(d, &a.split(' ').collect::<Vec<_>>())
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
 }

@@ -42,6 +42,21 @@ pub enum UiAct {
     /// Ask for a hash, branch or tag to go to.
     GoToPrompt,
     /// Compare `from` with `to` (`None` = the working tree).
+    PickLogPath {
+        folder: bool,
+    },
+    /// A commit as a patch: to the clipboard, or to a file.
+    CommitPatch {
+        hash: String,
+        subject: String,
+        copy: bool,
+    },
+    /// Changed files (path, untracked) as a patch.
+    ChangesPatch {
+        files: Vec<(String, bool)>,
+        copy: bool,
+    },
+    OpenWeb(WebTarget),
     Compare {
         from: String,
         to: Option<String>,
@@ -459,6 +474,7 @@ fn sidebar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             ui.add_space(10.0);
             section(ui, &tr!("side.branches"));
             let head = tab.refs.local().find(|b| b.head).map(|b| b.name.clone());
+            let web_host = tab.web().map(|w| w.host.name());
             let locals: Vec<_> = tab.refs.local().cloned().collect();
             for b in &locals {
                 let sel =
@@ -499,7 +515,8 @@ fn sidebar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 if r.double_clicked() && !b.head {
                     out.push(UiAct::Git(GitAct::Checkout(b.name.clone())));
                 }
-                r.context_menu(|ui| local_branch_menu(ui, b, head.as_deref(), out));
+                let web = tab.web_branch(&b.name).and(web_host);
+                r.context_menu(|ui| local_branch_menu(ui, b, head.as_deref(), web, out));
             }
             let remotes: Vec<_> = tab.refs.remote().cloned().collect();
             if !remotes.is_empty() {
@@ -536,6 +553,10 @@ fn sidebar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                                 }
                                 ctxmenu::separator(ui);
                                 compare_items(ui, &b.name, false, out);
+                                if web_host.is_some() {
+                                    web_item(ui, web_host, WebTarget::Branch(b.name.clone()), out);
+                                    ctxmenu::separator(ui);
+                                }
                                 if ctxmenu::item(
                                     ui,
                                     Some(Icon::Plus),
@@ -676,6 +697,36 @@ fn sidebar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         });
 }
 
+/// A page of the repository on its host.
+#[derive(Clone, Debug)]
+pub enum WebTarget {
+    Repo,
+    Commit(String),
+    Branch(String),
+    File { rev: String, path: String },
+}
+
+/// "Open on GitHub" (or the repository's host), when there is one.
+fn web_item(ui: &mut Ui, host: Option<&str>, target: WebTarget, out: &mut Vec<UiAct>) {
+    let Some(h) = host else { return };
+    if ctxmenu::item(ui, None, &tr!("menu.open_web", host = h), "", true).clicked() {
+        out.push(UiAct::OpenWeb(target));
+        ui.close();
+    }
+}
+
+/// "Copy as patch" and "Create patch…".
+fn patch_items(ui: &mut Ui, make: impl Fn(bool) -> UiAct, out: &mut Vec<UiAct>) {
+    if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_patch"), "", true).clicked() {
+        out.push(make(true));
+        ui.close();
+    }
+    if ctxmenu::item(ui, None, &tr!("menu.create_patch_here"), "", true).clicked() {
+        out.push(make(false));
+        ui.close();
+    }
+}
+
 /// "Compare with current" and "Show diff with working tree" for a branch or tag.
 fn compare_items(ui: &mut Ui, name: &str, is_head: bool, out: &mut Vec<UiAct>) {
     if ctxmenu::item(ui, None, &tr!("menu.compare_current"), "", !is_head).clicked() {
@@ -701,6 +752,7 @@ fn local_branch_menu(
     ui: &mut Ui,
     b: &crate::git::Branch,
     head: Option<&str>,
+    web: Option<&str>,
     out: &mut Vec<UiAct>,
 ) {
     ctxmenu::begin(ui);
@@ -710,6 +762,10 @@ fn local_branch_menu(
     }
     ctxmenu::separator(ui);
     compare_items(ui, &b.name, b.head, out);
+    if web.is_some() {
+        web_item(ui, web, WebTarget::Branch(b.name.clone()), out);
+        ctxmenu::separator(ui);
+    }
     if ctxmenu::item(
         ui,
         Some(Icon::Plus),
@@ -1119,6 +1175,18 @@ fn file_menu(ui: &mut Ui, tab: &RepoTab, f: &FileEntry, staged: bool, out: &mut 
         });
         ui.close();
     }
+    if f.kind != Kind::Conflict {
+        ctxmenu::separator(ui);
+        let file = (f.path.clone(), f.kind == Kind::Untracked);
+        patch_items(
+            ui,
+            |copy| UiAct::ChangesPatch {
+                files: vec![file.clone()],
+                copy,
+            },
+            out,
+        );
+    }
     ctxmenu::separator(ui);
     if ctxmenu::item(ui, Some(Icon::Open), &tr!("menu.open"), "", full.exists()).clicked() {
         out.push(UiAct::Open(full.clone()));
@@ -1512,17 +1580,34 @@ fn lane_color(i: usize, dark: bool) -> Color32 {
 }
 
 fn history_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
+    // read now, so the list has its size when it opens
+    tab.load_authors();
     // filter bar
     egui::Panel::top(("log_filter", &tab.id))
         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
         .show_separator_line(true)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 let r = egui::TextEdit::singleline(&mut tab.log_filter)
                     .hint_text(tr!("log.filter"))
-                    .desired_width(260.0)
+                    .desired_width(170.0)
                     .show(ui);
                 w11ui::textinput::field(ui, &r, &tab.log_filter);
+                let mut reload = false;
+                if r.response.changed() {
+                    tab.log_typed = Some(std::time::Instant::now());
+                }
+                if r.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    tab.log_typed = None;
+                    reload = true;
+                }
+                if toggle(ui, &mut tab.log_regex, ".*", &tr!("log.regex")) {
+                    reload = !tab.log_filter.trim().is_empty();
+                }
+                if toggle(ui, &mut tab.log_case, "Aa", &tr!("log.match_case")) {
+                    reload = !tab.log_filter.trim().is_empty();
+                }
                 let current = tab
                     .log_branch
                     .clone()
@@ -1530,7 +1615,7 @@ fn history_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 let mut pick: Option<Option<String>> = None;
                 egui::ComboBox::from_id_salt(("log_branch", &tab.id))
                     .selected_text(current)
-                    .width(200.0)
+                    .width(130.0)
                     .height(400.0)
                     .show_ui(ui, |ui| {
                         if ui
@@ -1563,23 +1648,12 @@ fn history_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 if let Some(p) = pick {
                     show_branch(tab, p);
                 }
-                if let Some(p) = tab.log_path.clone() {
-                    egui::Frame::new()
-                        .fill(w11ui::style::accent(ui.visuals()).gamma_multiply(0.25))
-                        .corner_radius(4.0)
-                        .inner_margin(egui::Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(tr!("log.file_only", path = p)).small());
-                                if ui
-                                    .small_button("✕")
-                                    .on_hover_text(tr!("log.all_files"))
-                                    .clicked()
-                                {
-                                    out.push(UiAct::FileHistory(None));
-                                }
-                            });
-                        });
+                reload |= author_filter(ui, tab);
+                reload |= date_filter(ui, tab);
+                reload |= path_filter(ui, tab, out);
+                reload |= view_options(ui, tab);
+                if reload {
+                    tab.load_log();
                 }
                 if tab.log_loading {
                     ui.spinner();
@@ -1615,6 +1689,233 @@ fn history_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         .show(ui, |ui| commit_list(ui, tab, out));
 }
 
+/// A small on/off button, like the options of a search box.
+fn toggle(ui: &mut Ui, on: &mut bool, text: &str, tip: &str) -> bool {
+    let r = ui
+        .add(
+            egui::Button::new(RichText::new(text).monospace())
+                .selected(*on)
+                .min_size(vec2(28.0, 0.0)),
+        )
+        .on_hover_text(tip);
+    if r.clicked() {
+        *on = !*on;
+    }
+    r.clicked()
+}
+
+/// A drop-down whose list stays open while its checkboxes and fields are used.
+fn filter_box(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    text: String,
+    active: bool,
+    width: f32,
+    add: impl FnOnce(&mut Ui),
+) {
+    let mut t = RichText::new(text);
+    if active {
+        t = t.color(w11ui::style::accent(ui.visuals()));
+    }
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(t)
+        .width(width)
+        .height(420.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, add);
+}
+
+fn author_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
+    let mut changed = false;
+    let text = match tab.log_authors.as_slice() {
+        [] => tr!("log.user_any"),
+        [one] => one.clone(),
+        many => tr!("log.users", n = many.len()),
+    };
+    let active = !tab.log_authors.is_empty();
+    let id = tab.id.clone();
+    filter_box(ui, ("log_user", &id), text, active, 105.0, |ui| {
+        ui.set_min_width(220.0);
+        if ui
+            .selectable_label(tab.log_authors.is_empty(), tr!("log.user_any"))
+            .clicked()
+        {
+            tab.log_authors.clear();
+            changed = true;
+        }
+        ui.separator();
+        if tab.authors.is_empty() {
+            ui.label(
+                RichText::new(tr!("changes.loading"))
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
+        }
+        for a in tab.authors.clone() {
+            let mut on = tab.log_authors.contains(&a);
+            if ui.checkbox(&mut on, &a).changed() {
+                if on {
+                    tab.log_authors.push(a);
+                } else {
+                    tab.log_authors.retain(|x| *x != a);
+                }
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+fn date_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
+    use crate::repo::DateRange;
+    let mut changed = false;
+    let text = if tab.log_dates == DateRange::Custom {
+        match (tab.log_since.trim(), tab.log_until.trim()) {
+            ("", "") => DateRange::Custom.label(),
+            (a, "") => tr!("log.date_from", d = a),
+            ("", b) => tr!("log.date_to", d = b),
+            (a, b) => format!("{a} – {b}"),
+        }
+    } else {
+        tab.log_dates.label()
+    };
+    let active = tab.log_dates != DateRange::Any;
+    let id = tab.id.clone();
+    filter_box(ui, ("log_date", &id), text, active, 105.0, |ui| {
+        ui.set_min_width(220.0);
+        for d in DateRange::ALL {
+            if ui.selectable_label(tab.log_dates == d, d.label()).clicked() && tab.log_dates != d {
+                tab.log_dates = d;
+                changed = d != DateRange::Custom
+                    || !(tab.log_since.trim().is_empty() && tab.log_until.trim().is_empty());
+            }
+        }
+        // always there, so the list keeps its size; typing in them picks the custom range
+        ui.separator();
+        let weak = ui.visuals().weak_text_color();
+        egui::Grid::new(("log_date_grid", &id))
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (label, v) in [
+                    (tr!("log.since"), &mut tab.log_since),
+                    (tr!("log.until"), &mut tab.log_until),
+                ] {
+                    ui.label(label);
+                    let r = egui::TextEdit::singleline(v)
+                        .hint_text("2026-01-31")
+                        .desired_width(120.0)
+                        .show(ui);
+                    w11ui::textinput::field(ui, &r, v);
+                    if r.response.changed() {
+                        tab.log_dates = DateRange::Custom;
+                    }
+                    if r.response.lost_focus() && tab.log_dates == DateRange::Custom {
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.label(RichText::new(tr!("log.date_hint")).small().color(weak));
+    });
+    changed
+}
+
+fn path_filter(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) -> bool {
+    let mut changed = false;
+    let text = match &tab.log_path {
+        Some(p) => tr!("log.file_only", path = p),
+        None => tr!("log.path_any"),
+    };
+    let active = tab.log_path.is_some();
+    let id = tab.id.clone();
+    let field_id = ui.make_persistent_id(("log_path_text", &id));
+    filter_box(ui, ("log_path", &id), text, active, 115.0, |ui| {
+        ui.set_min_width(300.0);
+        let mut v: String = ui
+            .data(|d| d.get_temp(field_id))
+            .unwrap_or_else(|| tab.log_path.clone().unwrap_or_default());
+        ui.label(tr!("log.path_text"));
+        let r = egui::TextEdit::singleline(&mut v)
+            .hint_text("src/")
+            .desired_width(280.0)
+            .show(ui);
+        w11ui::textinput::field(ui, &r, &v);
+        let enter = r.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.horizontal(|ui| {
+            if ui.button(tr!("log.pick_file")).clicked() {
+                out.push(UiAct::PickLogPath { folder: false });
+                ui.close();
+            }
+            if ui.button(tr!("log.pick_folder")).clicked() {
+                out.push(UiAct::PickLogPath { folder: true });
+                ui.close();
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button(tr!("log.apply")).clicked() || enter {
+                let p = v.trim().trim_start_matches("./").to_owned();
+                tab.log_path = Some(p).filter(|p| !p.is_empty());
+                changed = true;
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    tab.log_path.is_some(),
+                    egui::Button::new(tr!("log.all_files")),
+                )
+                .clicked()
+            {
+                tab.log_path = None;
+                v.clear();
+                changed = true;
+                ui.close();
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(field_id, v));
+    });
+    if changed {
+        ui.data_mut(|d| d.remove::<String>(field_id));
+    }
+    changed
+}
+
+/// Order and columns, remembered.
+fn view_options(ui: &mut Ui, tab: &RepoTab) -> bool {
+    let mut o = crate::prefs::log_view();
+    let before = o;
+    filter_box(
+        ui,
+        ("log_view", &tab.id),
+        tr!("log.view"),
+        false,
+        70.0,
+        |ui| {
+            ui.set_min_width(200.0);
+            ui.label(
+                RichText::new(tr!("log.order"))
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
+            ui.radio_value(&mut o.date_order, false, tr!("log.order_topo"));
+            ui.radio_value(&mut o.date_order, true, tr!("log.order_date"));
+            ui.separator();
+            ui.label(
+                RichText::new(tr!("log.columns"))
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
+            ui.checkbox(&mut o.author, tr!("log.col_author"));
+            ui.checkbox(&mut o.date, tr!("log.col_date"));
+            ui.checkbox(&mut o.hash, tr!("log.col_hash"));
+        },
+    );
+    if o != before {
+        crate::prefs::set_log_view(o);
+    }
+    o.date_order != before.date_order
+}
+
 fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     if tab.log.is_empty() {
         empty_note(
@@ -1627,23 +1928,11 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         );
         return;
     }
-    let filter = tab.log_filter.trim().to_lowercase();
-    let rows: Vec<usize> = if filter.is_empty() {
-        (0..tab.log.len()).collect()
-    } else {
-        tab.log
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| {
-                c.subject.to_lowercase().contains(&filter)
-                    || c.author.to_lowercase().contains(&filter)
-                    || c.hash.starts_with(&filter)
-                    || c.refs.iter().any(|r| r.to_lowercase().contains(&filter))
-            })
-            .map(|(i, _)| i)
-            .collect()
-    };
-    let graph = filter.is_empty();
+    tab.poll_typed();
+    let rows: Vec<usize> = (0..tab.log.len()).collect();
+    let view = crate::prefs::log_view();
+    // left-out commits would break the graph's lines
+    let graph = !tab.log_query().narrows();
     let lanes = if graph {
         tab.graph.iter().map(|r| r.width).max().unwrap_or(1).min(16)
     } else {
@@ -1680,6 +1969,7 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     }
     let mut select2: Option<String> = None;
     let sel2 = tab.sel_commit2.clone();
+    let web_host = tab.web().map(|w| w.host.name());
     let log = &tab.log;
     area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1732,38 +2022,48 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 }
             }
             // date, author at the right; subject + refs in the rest
-            let date_w = 128.0;
-            let author_w = (rect.width() * 0.16).clamp(80.0, 170.0);
-            let hash_w = 70.0;
+            let date_w = if view.date { 128.0 } else { 0.0 };
+            let author_w = if view.author {
+                (rect.width() * 0.16).clamp(80.0, 170.0)
+            } else {
+                0.0
+            };
+            let hash_w = if view.hash { 70.0 } else { 0.0 };
             // room for the scroll bar that floats over the right edge
             let right = rect.max.x - 16.0;
             let weak = ui.visuals().weak_text_color();
-            p.text(
-                pos2(right, mid),
-                egui::Align2::RIGHT_CENTER,
-                short(&c.hash),
-                egui::TextStyle::Monospace.resolve(ui.style()),
-                weak,
-            );
-            p.text(
-                pos2(right - hash_w - date_w, mid),
-                egui::Align2::LEFT_CENTER,
-                format_time(c.time),
-                small.clone(),
-                weak,
-            );
+            if view.hash {
+                p.text(
+                    pos2(right, mid),
+                    egui::Align2::RIGHT_CENTER,
+                    short(&c.hash),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    weak,
+                );
+            }
+            if view.date {
+                p.text(
+                    pos2(right - hash_w - date_w, mid),
+                    egui::Align2::LEFT_CENTER,
+                    format_time(c.time),
+                    small.clone(),
+                    weak,
+                );
+            }
             let ax = right - hash_w - date_w - author_w;
-            p.with_clip_rect(Rect::from_min_max(
-                pos2(ax, top),
-                pos2(ax + author_w - 8.0, bot),
-            ))
-            .text(
-                pos2(ax, mid),
-                egui::Align2::LEFT_CENTER,
-                &c.author,
-                small.clone(),
-                weak,
-            );
+            if view.author {
+                p.with_clip_rect(Rect::from_min_max(
+                    pos2(ax, top),
+                    pos2(ax + author_w - 8.0, bot),
+                ))
+                .text(
+                    pos2(ax, mid),
+                    egui::Align2::LEFT_CENTER,
+                    &c.author,
+                    small.clone(),
+                    weak,
+                );
+            }
             let mut x = x0 + graph_w;
             let subj_clip = Rect::from_min_max(pos2(x, top), pos2(ax - 10.0, bot));
             let sp = p.with_clip_rect(subj_clip);
@@ -1824,6 +2124,8 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                     .flatten()
                     .find(|h| *h != c.hash)
                     .filter(|_| sel2.is_some()),
+                subject: c.subject.clone(),
+                web: web_host,
             };
             resp.context_menu(|ui| commit_menu(ui, &m, cur_branch.as_deref(), out));
         }
@@ -1836,7 +2138,7 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         tab.sel_commit2 = Some(h);
     }
     // scrolled to the end of what is loaded: load more
-    if near_end && filter.is_empty() && !tab.log_loading && tab.log.len() >= tab.log_limit {
+    if near_end && !tab.log_loading && tab.log.len() >= tab.log_limit {
         tab.log_limit += 1000;
         tab.load_log();
     }
@@ -1880,6 +2182,9 @@ pub struct MenuCommit {
     pub child: Option<String>,
     /// The other commit picked with Ctrl+click.
     pub other: Option<String>,
+    pub subject: String,
+    /// The repository's host, for "Open on …".
+    pub web: Option<&'static str>,
 }
 
 fn commit_menu(ui: &mut Ui, m: &MenuCommit, cur: Option<&str>, out: &mut Vec<UiAct>) {
@@ -1889,6 +2194,17 @@ fn commit_menu(ui: &mut Ui, m: &MenuCommit, cur: Option<&str>, out: &mut Vec<UiA
         out.push(UiAct::Copy(hash.to_owned()));
         ui.close();
     }
+    let (h, subject) = (hash.to_owned(), m.subject.clone());
+    patch_items(
+        ui,
+        |copy| UiAct::CommitPatch {
+            hash: h.clone(),
+            subject: subject.clone(),
+            copy,
+        },
+        out,
+    );
+    web_item(ui, m.web, WebTarget::Commit(hash.to_owned()), out);
     ctxmenu::separator(ui);
     if ctxmenu::item(ui, None, &tr!("menu.checkout_revision"), "", true).clicked() {
         out.push(UiAct::Git(GitAct::CheckoutCommit(hash.to_owned())));
@@ -2031,6 +2347,7 @@ fn commit_menu(ui: &mut Ui, m: &MenuCommit, cur: Option<&str>, out: &mut Vec<UiA
 }
 
 fn commit_details(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
+    let web_host = tab.web().map(|w| w.host.name());
     let Some(d) = tab.detail.clone() else {
         empty_note(
             ui,
@@ -2145,6 +2462,17 @@ fn commit_details(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                             {
                                 out.push(UiAct::FileHistory(Some(c.path.clone())));
                                 ui.close();
+                            }
+                            if c.status != 'D' {
+                                web_item(
+                                    ui,
+                                    web_host,
+                                    WebTarget::File {
+                                        rev: d.hash.clone(),
+                                        path: c.path.clone(),
+                                    },
+                                    out,
+                                );
                             }
                             if ctxmenu::item(ui, None, &tr!("menu.compare_local"), "", true)
                                 .clicked()

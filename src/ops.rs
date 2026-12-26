@@ -95,6 +95,33 @@ pub enum GitAct {
     },
     /// Push the current branch's commits up to `hash` (included) to its upstream.
     PushUpTo(String),
+    /// Apply a patch: to the working tree, to it and the index, or as commits (`git am`).
+    ApplyPatch {
+        text: String,
+        how: crate::patch::How,
+    },
+    WorktreeAdd {
+        path: String,
+        /// A new branch to create, or an existing branch to check out (`None` = detached HEAD).
+        new_branch: Option<String>,
+        branch: Option<String>,
+    },
+    WorktreeRemove {
+        path: String,
+        force: bool,
+    },
+    WorktreePrune,
+    RemoteAdd {
+        name: String,
+        url: String,
+    },
+    RemoteRemove(String),
+    /// Change the URL and / or the name of a remote.
+    RemoteEdit {
+        name: String,
+        new_name: String,
+        url: Option<String>,
+    },
     /// Write the merge editor's result to `path` and mark it resolved.
     WriteResolved {
         path: String,
@@ -201,6 +228,13 @@ impl GitAct {
                 _ => tr!("op.reword", hash = short(hash)),
             },
             GitAct::PushUpTo(h) => tr!("op.push_up_to", hash = short(h)),
+            GitAct::ApplyPatch { .. } => tr!("op.apply_patch"),
+            GitAct::WorktreeAdd { path, .. } => tr!("op.worktree_add", path = path),
+            GitAct::WorktreeRemove { path, .. } => tr!("op.worktree_remove", path = path),
+            GitAct::WorktreePrune => tr!("op.worktree_prune"),
+            GitAct::RemoteAdd { name, .. } => tr!("op.remote_add", name = name),
+            GitAct::RemoteRemove(name) => tr!("op.remote_remove", name = name),
+            GitAct::RemoteEdit { name, .. } => tr!("op.remote_edit", name = name),
             GitAct::WriteResolved { path, .. } => tr!("op.resolve_file", path = path),
             GitAct::GetFile { path, .. } => tr!("op.get_file", path = path),
             GitAct::Fetch => tr!("op.fetch"),
@@ -547,6 +581,61 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
                 r.git(&["add", "--", &path])
             })
         }
+        GitAct::ApplyPatch { text, how } => tab.op(label, After::Nothing, move |r| {
+            let args: &[&str] = match how {
+                crate::patch::How::WorkTree => &["apply", "--whitespace=nowarn", "-"],
+                crate::patch::How::Index => &["apply", "--index", "--whitespace=nowarn", "-"],
+                crate::patch::How::Commits => &["am", "--3way", "--keep-cr"],
+            };
+            r.git_in(args, Some(text.as_bytes()))
+        }),
+        GitAct::WorktreeAdd {
+            path,
+            new_branch,
+            branch,
+        } => {
+            let mut a = vec!["worktree".to_owned(), "add".into()];
+            match (new_branch, branch) {
+                (Some(n), from) => {
+                    a.extend(["-b".into(), n, path]);
+                    a.extend(from);
+                }
+                (None, Some(b)) => a.extend([path, b]),
+                (None, None) => a.extend(["--detach".into(), path]),
+            }
+            tab.git_op(label, a)
+        }
+        GitAct::WorktreeRemove { path, force } => {
+            let mut a = vec!["worktree".to_owned(), "remove".into()];
+            if force {
+                a.push("--force".into());
+            }
+            a.push(path);
+            tab.git_op(label, a)
+        }
+        GitAct::WorktreePrune => {
+            tab.git_op(label, vec!["worktree".into(), "prune".into(), "-v".into()])
+        }
+        GitAct::RemoteAdd { name, url } => {
+            tab.git_op(label, vec!["remote".into(), "add".into(), name, url])
+        }
+        GitAct::RemoteRemove(name) => {
+            tab.git_op(label, vec!["remote".into(), "remove".into(), name])
+        }
+        GitAct::RemoteEdit {
+            name,
+            new_name,
+            url,
+        } => tab.op(label, After::Nothing, move |r| {
+            let mut out = String::new();
+            if let Some(u) = url {
+                out += &r.git(&["remote", "set-url", &name, &u])?;
+            }
+            if new_name != name {
+                out += &r.git(&["remote", "rename", &name, &new_name])?;
+            }
+            Ok(out)
+        }),
         GitAct::Rewrite { base, entries } => {
             let gd = tab.git_dir.clone();
             tab.op(label, After::Nothing, move |r| {
