@@ -60,6 +60,20 @@ menu:
   accept_ours: Accept ours
   accept_theirs: Accept theirs
   mark_resolved: Mark as resolved
+  merge_branch: Merge into current branch
+  rebase_branch: Rebase current branch onto
+  no_branches: (no other branches)
+  undo_commit: Undo last commit (keep changes)
+  conflicts: Conflicts
+  next_conflict: Next file with conflicts
+  all_ours: Accept ours for all
+  all_theirs: Accept theirs for all
+  continue_op: "Continue %{op}"
+  abort_op: "Abort %{op}"
+  refresh: Refresh
+  terminal: Open a terminal here
+  get_file: Get this version of the file
+  get_file_before: Get the version before this commit
 bar:
   branch_tip: Branches
   fetch: Fetch
@@ -142,6 +156,7 @@ log:
   merge: "Merge of %{parents}"
   files: "%{n} changed files"
 stash:
+  all_files: "All files (%{n})"
   new: Stash changes…
   none: No stashes.
   pick: Select a stash.
@@ -185,6 +200,9 @@ dialog:
   clone_button: Clone
   cloning: Cloning…
 confirm:
+  get_file_title: Replace your changes?
+  get_file_text: "%{path} has uncommitted changes. Replace them with this version?"
+  replace: Replace
   delete: Delete
   discard: Discard
   discard_title: Discard changes
@@ -210,7 +228,33 @@ reset:
   soft: Soft (keep changes staged)
   mixed: Mixed (keep changes, unstaged)
   hard: Hard (throw away changes)…
+merge:
+  take_all: Take all
+  open: Resolve…
+  deleted: "This file was deleted on one side: use Accept ours or Accept theirs."
+  yours: "Yours (current branch)"
+  theirs: "Theirs (incoming)"
+  yours_rebase: "Yours (your commit being rebased)"
+  theirs_rebase: "Theirs (the branch you rebase onto)"
+  result: Result
+  left: "%{n} of %{total} conflicts left"
+  all_settled: All conflicts settled
+  prev: Previous conflict
+  next: Next conflict
+  apply: Apply
+  apply_disabled: Settle every conflict first
+  cancel: Cancel
+  all_yours: Take yours for all
+  all_theirs: Take theirs for all
+  take: Take
+  both: Take both
+  base: Base
+  reset: Undo choice
+  fold: Fold
+  unfold: "⋯ %{n} unchanged lines"
 op:
+  resolve_file: "Resolve %{path}"
+  get_file: "Get %{path}"
   fetch: Fetch
   pull: Pull
   push: Push

@@ -691,6 +691,41 @@ pub fn file_diff(root: &Path, f: &FileEntry, staged: bool) -> Result<String, Str
     }
 }
 
+/// Files in a stash, each with the revision holding its stashed content: tracked files are in
+/// `stash@{n}` itself, untracked ones in its third parent.
+pub fn stash_files(root: &Path, index: usize) -> Vec<(Change, String)> {
+    let s = format!("stash@{{{index}}}");
+    let mut v: Vec<(Change, String)> = vec![];
+    let tracked = [
+        "diff-tree",
+        "-r",
+        "-M",
+        "-z",
+        "--name-status",
+        "--no-commit-id",
+        "-m",
+        "--first-parent",
+        &s,
+    ];
+    if let Ok(o) = git(root, &tracked) {
+        v.extend(parse_name_status(&o).into_iter().map(|c| (c, s.clone())));
+    }
+    let u = format!("{s}^3");
+    let untracked = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--root",
+        "--name-status",
+        "--no-commit-id",
+        &u,
+    ];
+    if let Ok(o) = git(root, &untracked) {
+        v.extend(parse_name_status(&o).into_iter().map(|c| (c, u.clone())));
+    }
+    v
+}
+
 pub fn stash_diff(root: &Path, index: usize) -> Result<String, String> {
     let s = format!("stash@{{{index}}}");
     let o = git(

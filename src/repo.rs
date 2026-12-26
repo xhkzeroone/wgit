@@ -53,6 +53,7 @@ enum Msg {
     },
     Identity(String),
     LastMessage(String),
+    Merge(String, Result<crate::merge::Merge, String>),
 }
 
 /// Runs the git commands of one operation and keeps them for the console.
@@ -104,6 +105,12 @@ pub struct RepoTab {
 
     pub sel_file: Option<(String, bool)>,
     pub sel_stash: Option<usize>,
+    /// The merge editor open on a conflicted file, or loading (`merge_loading`).
+    pub merge: Option<crate::merge::Merge>,
+    pub merge_loading: Option<String>,
+    /// Files of the selected stash and the revision holding each; `sel_stash_file` = one shown.
+    pub stash_files: Vec<(git::Change, String)>,
+    pub sel_stash_file: Option<usize>,
     pub diff_key: Option<DiffKey>,
     /// Raw patch text and its parsed form.
     pub diff: Option<(String, Diff)>,
@@ -158,6 +165,10 @@ impl RepoTab {
             sel_change: None,
             sel_file: None,
             sel_stash: None,
+            merge: None,
+            merge_loading: None,
+            stash_files: vec![],
+            sel_stash_file: None,
             diff_key: None,
             diff: None,
             diff_err: None,
@@ -261,6 +272,8 @@ impl RepoTab {
     }
 
     pub fn select_file(&mut self, path: &str, staged: bool) {
+        self.merge = None;
+        self.merge_loading = None;
         self.sel_file = Some((path.to_owned(), staged));
         self.show_diff(DiffKey::Work {
             path: path.to_owned(),
@@ -268,9 +281,40 @@ impl RepoTab {
         });
     }
 
+    /// Opens the merge editor on a conflicted file.
+    pub fn open_merge(&mut self, path: &str) {
+        let root = self.root.clone();
+        let p = path.to_owned();
+        let rebase =
+            self.status.as_ref().and_then(|s| s.in_progress) == Some(git::InProgress::Rebase);
+        self.merge = None;
+        self.merge_loading = Some(p.clone());
+        self.sel_file = Some((p.clone(), false));
+        self.spawn(move || {
+            let m = crate::merge::load(&root, &p, rebase);
+            Msg::Merge(p, m)
+        });
+    }
+
     pub fn select_stash(&mut self, i: usize) {
         self.sel_stash = Some(i);
+        self.sel_stash_file = None;
+        self.stash_files = git::stash_files(&self.root, i);
         self.show_diff(DiffKey::Stash(i));
+    }
+
+    /// Show one file of the selected stash (`None` = the whole stash).
+    pub fn select_stash_file(&mut self, f: Option<usize>) {
+        let Some(i) = self.sel_stash else { return };
+        self.sel_stash_file = f;
+        match f.and_then(|f| self.stash_files.get(f)) {
+            Some((c, rev)) => self.show_diff(DiffKey::Commit {
+                hash: rev.clone(),
+                path: c.path.clone(),
+                orig: c.orig.clone(),
+            }),
+            None => self.show_diff(DiffKey::Stash(i)),
+        }
     }
 
     pub fn set_amend(&mut self, on: bool) {
@@ -421,6 +465,15 @@ impl RepoTab {
                     }
                 }
                 Msg::Identity(s) => self.identity = s,
+                Msg::Merge(p, m) => {
+                    if self.merge_loading.as_deref() == Some(p.as_str()) {
+                        self.merge_loading = None;
+                        match m {
+                            Ok(m) => self.merge = Some(m),
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                }
                 Msg::LastMessage(m) => {
                     if self.amend && self.message.trim().is_empty() {
                         self.message = m;

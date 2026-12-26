@@ -56,6 +56,8 @@ enum Act {
     View(View),
     FocusCommit,
     Terminal,
+    /// Show the next file with conflicts in Changes.
+    NextConflict,
     Ui(UiAct),
 }
 
@@ -415,6 +417,25 @@ impl App {
                     ctx.memory_mut(|m| m.request_focus(views::message_id()));
                 }
             }
+            Act::NextConflict => {
+                if let Some(r) = self.active_repo() {
+                    let list: Vec<String> = r
+                        .files()
+                        .filter(|f| f.kind == crate::git::Kind::Conflict)
+                        .map(|f| f.path.clone())
+                        .collect();
+                    let at = r
+                        .sel_file
+                        .as_ref()
+                        .and_then(|(p, _)| list.iter().position(|x| x == p));
+                    let next = at.map_or(0, |i| (i + 1) % list.len().max(1));
+                    if let Some(p) = list.get(next).cloned() {
+                        views::set_view(r, View::Changes);
+                        r.select_file(&p, false);
+                        r.open_merge(&p);
+                    }
+                }
+            }
             Act::Terminal => {
                 if let Some(r) = self.active_repo() {
                     open_terminal(&r.root.clone());
@@ -532,6 +553,12 @@ impl App {
             }
             UiAct::Open(p) => open_external(&p),
             UiAct::ShowInFolder(p) => show_in_folder(&p),
+            UiAct::Merge(p) => {
+                if let Some(r) = self.active_repo() {
+                    views::set_view(r, View::Changes);
+                    r.open_merge(&p);
+                }
+            }
             UiAct::Terminal(p) => open_terminal(&p),
             UiAct::Copy(s) => ctx.copy_text(s),
         }
@@ -756,6 +783,86 @@ impl App {
             Some(Kind::Repo(r)) => Some(r.view),
             _ => None,
         };
+        let r = match self.tabs.get(self.active).map(|t| &t.kind) {
+            Some(Kind::Repo(r)) => Some(r),
+            _ => None,
+        };
+        let progress = r
+            .and_then(|r| r.status.as_ref())
+            .and_then(|s| s.in_progress);
+        let conflicts: Vec<String> = r
+            .map(|r| {
+                r.files()
+                    .filter(|f| f.kind == crate::git::Kind::Conflict)
+                    .map(|f| f.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let dirty = r.is_some_and(|r| r.files().next().is_some());
+        let idle = progress.is_none();
+        let gitact = |a: GitAct| Act::Ui(UiAct::Git(a));
+        let mut merge_items = vec![];
+        let mut rebase_items = vec![];
+        if let Some(r) = r {
+            for b in r.refs.branches.iter().filter(|b| !b.head) {
+                let label = b.name.replace('_', "__");
+                merge_items.push(MenuItem::action(
+                    label.clone(),
+                    gitact(GitAct::Merge(b.name.clone())),
+                ));
+                rebase_items.push(MenuItem::action(
+                    label,
+                    gitact(GitAct::Rebase(b.name.clone())),
+                ));
+            }
+        }
+        if merge_items.is_empty() {
+            merge_items
+                .push(MenuItem::action(tr!("menu.no_branches"), Act::Refresh).enabled(false));
+            rebase_items
+                .push(MenuItem::action(tr!("menu.no_branches"), Act::Refresh).enabled(false));
+        }
+        let verb = progress.map(|p| p.verb().to_string()).unwrap_or_default();
+        let conflict_items = vec![
+            it(tr!("menu.next_conflict"), Act::NextConflict, &[], "go-next")
+                .enabled(!conflicts.is_empty()),
+            MenuItem::separator(),
+            it(
+                tr!("menu.all_ours"),
+                gitact(GitAct::Ours(conflicts.clone())),
+                &[],
+                "",
+            )
+            .enabled(!conflicts.is_empty()),
+            it(
+                tr!("menu.all_theirs"),
+                gitact(GitAct::Theirs(conflicts.clone())),
+                &[],
+                "",
+            )
+            .enabled(!conflicts.is_empty()),
+            MenuItem::separator(),
+            it(
+                tr!("menu.continue_op", op = verb),
+                gitact(GitAct::Continue),
+                &[],
+                "go-next",
+            )
+            .enabled(progress.is_some() && conflicts.is_empty()),
+            it(tr!("banner.skip"), gitact(GitAct::Skip), &[], "").enabled(matches!(
+                progress,
+                Some(
+                    git::InProgress::Rebase | git::InProgress::CherryPick | git::InProgress::Revert
+                )
+            )),
+            it(
+                tr!("menu.abort_op", op = verb),
+                gitact(GitAct::Abort),
+                &[],
+                "process-stop",
+            )
+            .enabled(progress.is_some()),
+        ];
         let recent: Vec<MenuItem<Act>> = self
             .recent
             .iter()
@@ -850,10 +957,29 @@ impl App {
             )
             .enabled(repo),
             it(tr!("bar.stash"), Act::Ui(UiAct::Stash), &[], "").enabled(repo),
+            MenuItem::submenu(tr!("menu.merge_branch"), merge_items).enabled(repo && idle),
+            MenuItem::submenu(tr!("menu.rebase_branch"), rebase_items).enabled(repo && idle),
             MenuItem::separator(),
-            it(tr!("bar.refresh"), Act::Refresh, &["F5"], "view-refresh").enabled(repo),
+            it(tr!("changes.stage_all"), git(GitAct::StageAll), &[], "").enabled(repo && dirty),
+            it(tr!("changes.unstage_all"), git(GitAct::UnstageAll), &[], "").enabled(repo && dirty),
             it(
-                tr!("bar.terminal"),
+                tr!("menu.undo_commit"),
+                git(GitAct::Reset {
+                    to: "HEAD~1".into(),
+                    mode: crate::ops::ResetMode::Soft,
+                }),
+                &[],
+                "edit-undo",
+            )
+            .enabled(repo && idle),
+            it(tr!("bar.push_tags"), git(GitAct::PushTags), &[], "").enabled(repo),
+            MenuItem::separator(),
+            MenuItem::submenu(tr!("menu.conflicts"), conflict_items)
+                .enabled(repo && (progress.is_some() || !conflicts.is_empty())),
+            MenuItem::separator(),
+            it(tr!("menu.refresh"), Act::Refresh, &["F5"], "view-refresh").enabled(repo),
+            it(
+                tr!("menu.terminal"),
                 Act::Terminal,
                 &["Control", "Alt", "t"],
                 "utilities-terminal",

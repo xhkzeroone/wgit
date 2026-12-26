@@ -34,8 +34,8 @@ pub enum GitAct {
         patch: String,
         action: HunkAction,
     },
-    Ours(String),
-    Theirs(String),
+    Ours(Vec<String>),
+    Theirs(Vec<String>),
     Resolved(String),
     Ignore(String),
     Continue,
@@ -82,6 +82,18 @@ pub enum GitAct {
         pop: bool,
     },
     StashDrop(usize),
+    /// Write the merge editor's result to `path` and mark it resolved.
+    WriteResolved {
+        path: String,
+        text: String,
+    },
+    /// Put `path` as it is in `rev` into the working tree (not staged). `overwrite`: the file
+    /// has uncommitted changes that this replaces.
+    GetFile {
+        rev: String,
+        path: String,
+        overwrite: bool,
+    },
     StashBranch {
         index: usize,
         name: String,
@@ -135,6 +147,15 @@ impl GitAct {
                 tr!("confirm.delete_tag_text", name = t),
                 tr!("confirm.delete"),
             ),
+            GitAct::GetFile {
+                path,
+                overwrite: true,
+                ..
+            } => (
+                tr!("confirm.get_file_title"),
+                tr!("confirm.get_file_text", path = path),
+                tr!("confirm.replace"),
+            ),
             GitAct::StashDrop(i) => (
                 tr!("confirm.drop_title"),
                 tr!("confirm.drop_text", n = i),
@@ -152,6 +173,8 @@ impl GitAct {
     /// Label for the busy indicator and the "done" notice.
     pub fn label(&self) -> String {
         match self {
+            GitAct::WriteResolved { path, .. } => tr!("op.resolve_file", path = path),
+            GitAct::GetFile { path, .. } => tr!("op.get_file", path = path),
             GitAct::Fetch => tr!("op.fetch"),
             GitAct::Pull { .. } => tr!("op.pull"),
             GitAct::Push { .. } | GitAct::PushTags => tr!("op.push"),
@@ -235,6 +258,15 @@ fn push(
 }
 
 pub fn run(tab: &mut RepoTab, act: GitAct) {
+    enum Side {
+        Ours,
+        Theirs,
+    }
+    let act_side = if matches!(act, GitAct::Theirs(_)) {
+        Side::Theirs
+    } else {
+        Side::Ours
+    };
     let label = act.label();
     let remotes = tab.refs.remotes.clone();
     let has_upstream = tab.status.as_ref().is_some_and(|s| s.upstream.is_some());
@@ -338,14 +370,21 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
             };
             r.git_in(a, Some(patch.as_bytes()))
         }),
-        GitAct::Ours(p) => tab.op(label, After::Nothing, move |r| {
-            r.git(&["checkout", "--ours", "--", &p])?;
-            r.git(&["add", "--", &p])
-        }),
-        GitAct::Theirs(p) => tab.op(label, After::Nothing, move |r| {
-            r.git(&["checkout", "--theirs", "--", &p])?;
-            r.git(&["add", "--", &p])
-        }),
+        GitAct::Ours(p) | GitAct::Theirs(p) => {
+            let side = if matches!(act_side, Side::Ours) {
+                "--ours"
+            } else {
+                "--theirs"
+            };
+            tab.op(label, After::Nothing, move |r| {
+                let mut a = vec!["checkout", side, "--"];
+                a.extend(p.iter().map(String::as_str));
+                r.git(&a)?;
+                let mut a = vec!["add", "--"];
+                a.extend(p.iter().map(String::as_str));
+                r.git(&a)
+            })
+        }
         GitAct::Resolved(p) => tab.git_op(label, vec!["add".into(), "--".into(), p]),
         GitAct::Ignore(p) => {
             let file = tab.root.join(".gitignore");
@@ -463,6 +502,23 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
                 format!("stash@{{{index}}}"),
             ],
         ),
+        GitAct::GetFile { rev, path, .. } => tab.git_op(
+            label,
+            vec![
+                "restore".into(),
+                format!("--source={rev}"),
+                "--worktree".into(),
+                "--".into(),
+                path,
+            ],
+        ),
+        GitAct::WriteResolved { path, text } => {
+            tab.merge = None;
+            tab.op(label, After::Nothing, move |r| {
+                std::fs::write(r.root.join(&path), text).map_err(|e| e.to_string())?;
+                r.git(&["add", "--", &path])
+            })
+        }
         GitAct::StashDrop(i) => tab.git_op(
             label,
             vec!["stash".into(), "drop".into(), format!("stash@{{{i}}}")],

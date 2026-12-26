@@ -10,6 +10,7 @@ mod diff;
 mod gicons;
 mod git;
 mod graph;
+mod merge;
 mod ops;
 mod repo;
 mod session;

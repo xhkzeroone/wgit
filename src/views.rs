@@ -28,6 +28,8 @@ pub enum UiAct {
     StashBranch(usize),
     Open(PathBuf),
     ShowInFolder(PathBuf),
+    /// Open the merge editor on a conflicted file.
+    Merge(String),
     /// Open a terminal in this folder.
     Terminal(PathBuf),
     Copy(String),
@@ -764,6 +766,54 @@ fn show_branch(tab: &mut RepoTab, b: Option<String>) {
     }
 }
 
+/// Context-menu items that bring `path` as it is in `rev` (and, when given, in `before`) back
+/// into the working tree.
+fn get_file_items(
+    ui: &mut Ui,
+    tab: &RepoTab,
+    path: &str,
+    rev: Option<String>,
+    before: Option<(String, String)>,
+    out: &mut Vec<UiAct>,
+) {
+    let overwrite = tab.files().any(|f| f.path == path);
+    if let Some(rev) = rev
+        && ctxmenu::item(
+            ui,
+            Some(Icon::Downloads),
+            &tr!("menu.get_file"),
+            "",
+            tab.busy.is_none(),
+        )
+        .clicked()
+    {
+        out.push(UiAct::Git(GitAct::GetFile {
+            rev,
+            path: path.to_owned(),
+            overwrite,
+        }));
+        ui.close();
+    }
+    if let Some((rev, p)) = before
+        && ctxmenu::item(
+            ui,
+            None,
+            &tr!("menu.get_file_before"),
+            "",
+            tab.busy.is_none(),
+        )
+        .clicked()
+    {
+        let overwrite = tab.files().any(|f| f.path == p);
+        out.push(UiAct::Git(GitAct::GetFile {
+            rev,
+            path: p,
+            overwrite,
+        }));
+        ui.close();
+    }
+}
+
 fn reshow_change(tab: &mut RepoTab, i: usize) {
     let Some(d) = &tab.detail else { return };
     if let Some(c) = d.files.get(i) {
@@ -944,11 +994,15 @@ fn file_menu(ui: &mut Ui, tab: &RepoTab, f: &FileEntry, staged: bool, out: &mut 
     let full = tab.root.join(&f.path);
     if f.kind == Kind::Conflict {
         if ctxmenu::item(ui, None, &tr!("menu.accept_ours"), "", true).clicked() {
-            out.push(UiAct::Git(GitAct::Ours(f.path.clone())));
+            out.push(UiAct::Git(GitAct::Ours(vec![f.path.clone()])));
             ui.close();
         }
         if ctxmenu::item(ui, None, &tr!("menu.accept_theirs"), "", true).clicked() {
-            out.push(UiAct::Git(GitAct::Theirs(f.path.clone())));
+            out.push(UiAct::Git(GitAct::Theirs(vec![f.path.clone()])));
+            ui.close();
+        }
+        if ctxmenu::item(ui, None, &tr!("merge.open"), "", true).clicked() {
+            out.push(UiAct::Merge(f.path.clone()));
             ui.close();
         }
         if ctxmenu::item(ui, Some(Icon::Check), &tr!("menu.mark_resolved"), "", true).clicked() {
@@ -1020,6 +1074,22 @@ fn changes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
+            if let Some(m) = &mut tab.merge {
+                match m.ui(ui) {
+                    crate::merge::MergeOut::Apply(text) => {
+                        let path = m.path.clone();
+                        out.push(UiAct::Git(GitAct::WriteResolved { path, text }));
+                    }
+                    crate::merge::MergeOut::Close => tab.merge = None,
+                    crate::merge::MergeOut::Nothing => {}
+                }
+                return;
+            }
+            if tab.merge_loading.is_some() {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| ui.spinner());
+                return;
+            }
             let Some((path, staged)) = tab.sel_file.clone() else {
                 empty_note(
                     ui,
@@ -1056,8 +1126,13 @@ fn changes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                             if ui.button(tr!("menu.unstage")).clicked() {
                                 out.push(UiAct::Git(GitAct::Unstage(vec![f.path.clone()])));
                             }
-                        } else if f.kind != Kind::Conflict && ui.button(tr!("menu.stage")).clicked()
-                        {
+                        } else if f.kind == Kind::Conflict {
+                            let b = egui::Button::new(tr!("merge.open"))
+                                .fill(w11ui::style::accent(ui.visuals()));
+                            if ui.add(b).clicked() {
+                                out.push(UiAct::Merge(f.path.clone()));
+                            }
+                        } else if ui.button(tr!("menu.stage")).clicked() {
                             out.push(UiAct::Git(GitAct::Stage(vec![f.path.clone()])));
                         }
                     }
@@ -1099,7 +1174,9 @@ fn file_lists(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 group_header(ui, &tr!("changes.conflicts"), conflicts.len(), &[]);
                 for f in &conflicts {
                     let (r, _) = file_row(ui, &f.path, None, 'U', is_sel(&f.path, false), None);
-                    if r.clicked() {
+                    if r.double_clicked() {
+                        out.push(UiAct::Merge(f.path.clone()));
+                    } else if r.clicked() {
                         select = Some((f.path.clone(), false));
                     }
                     r.context_menu(|ui| file_menu(ui, tab, f, false, out));
@@ -1786,6 +1863,15 @@ fn commit_details(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                         let full = tab.root.join(&c.path);
                         r.context_menu(|ui| {
                             ctxmenu::begin(ui);
+                            let now = (c.status != 'D').then(|| d.hash.clone());
+                            let before = (c.status != 'A' && !d.parents.is_empty()).then(|| {
+                                (
+                                    format!("{}^", d.hash),
+                                    c.orig.clone().unwrap_or_else(|| c.path.clone()),
+                                )
+                            });
+                            get_file_items(ui, tab, &c.path, now, before, out);
+                            ctxmenu::separator(ui);
                             if ctxmenu::item(
                                 ui,
                                 Some(Icon::Open),
@@ -1944,7 +2030,67 @@ fn stashes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 });
             });
             ui.separator();
-            diff_pane(ui, tab, &[]);
+            let mut pick: Option<Option<usize>> = None;
+            egui::Panel::left(("stash_files", &tab.id))
+                .resizable(true)
+                .default_size(260.0)
+                .size_range(160.0..=600.0)
+                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
+                .show(ui, |ui| {
+                    fill(ui);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let all = ui.selectable_label(
+                                tab.sel_stash_file.is_none(),
+                                tr!("stash.all_files", n = tab.stash_files.len()),
+                            );
+                            if all.clicked() {
+                                pick = Some(None);
+                            }
+                            ui.add_space(4.0);
+                            for (k, (c, rev)) in tab.stash_files.iter().enumerate() {
+                                let (r, _) = file_row(
+                                    ui,
+                                    &c.path,
+                                    c.orig.as_deref(),
+                                    c.status,
+                                    tab.sel_stash_file == Some(k),
+                                    None,
+                                );
+                                if r.clicked() {
+                                    pick = Some(Some(k));
+                                }
+                                r.context_menu(|ui| {
+                                    ctxmenu::begin(ui);
+                                    let now = (c.status != 'D').then(|| rev.clone());
+                                    get_file_items(ui, tab, &c.path, now, None, out);
+                                    ctxmenu::separator(ui);
+                                    if ctxmenu::item(
+                                        ui,
+                                        Some(Icon::Copy),
+                                        &tr!("menu.copy_path"),
+                                        "",
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        out.push(UiAct::Copy(c.path.clone()));
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
+                });
+            if let Some(p) = pick {
+                tab.select_stash_file(p);
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new())
+                .show(ui, |ui| {
+                    diff_pane(ui, tab, &[]);
+                });
         });
 }
 

@@ -60,6 +60,20 @@ menu:
   accept_ours: Lấy bản của mình (ours)
   accept_theirs: Lấy bản của họ (theirs)
   mark_resolved: Đánh dấu đã giải quyết
+  merge_branch: Merge vào nhánh hiện tại
+  rebase_branch: Rebase nhánh hiện tại lên
+  no_branches: (không có nhánh khác)
+  undo_commit: Hoàn tác commit cuối (giữ thay đổi)
+  conflicts: Xung đột
+  next_conflict: Tệp xung đột tiếp theo
+  all_ours: Lấy bản của mình cho tất cả
+  all_theirs: Lấy bản của họ cho tất cả
+  continue_op: "Tiếp tục %{op}"
+  abort_op: "Huỷ %{op}"
+  refresh: Làm mới
+  terminal: Mở terminal tại đây
+  get_file: Lấy phiên bản này của tệp
+  get_file_before: Lấy phiên bản trước commit này
 bar:
   branch_tip: Nhánh
   fetch: Fetch
@@ -142,6 +156,7 @@ log:
   merge: "Merge của %{parents}"
   files: "%{n} tệp thay đổi"
 stash:
+  all_files: "Tất cả tệp (%{n})"
   new: Stash thay đổi…
   none: Chưa có stash nào.
   pick: Chọn một stash.
@@ -185,6 +200,9 @@ dialog:
   clone_button: Clone
   cloning: Đang clone…
 confirm:
+  get_file_title: Ghi đè thay đổi của bạn?
+  get_file_text: "%{path} đang có thay đổi chưa commit. Thay bằng phiên bản này?"
+  replace: Ghi đè
   delete: Xoá
   discard: Huỷ thay đổi
   discard_title: Huỷ thay đổi
@@ -210,7 +228,33 @@ reset:
   soft: Soft (giữ thay đổi, đã stage)
   mixed: Mixed (giữ thay đổi, chưa stage)
   hard: Hard (bỏ thay đổi)…
+merge:
+  take_all: Lấy tất cả
+  open: Giải quyết…
+  deleted: "Tệp này bị xoá ở một phía: dùng Lấy bản của mình hoặc Lấy bản của họ."
+  yours: "Của mình (nhánh hiện tại)"
+  theirs: "Của họ (nhánh đưa vào)"
+  yours_rebase: "Của mình (commit đang được rebase)"
+  theirs_rebase: "Của họ (nhánh rebase lên)"
+  result: Kết quả
+  left: "Còn %{n}/%{total} xung đột"
+  all_settled: Đã giải quyết hết xung đột
+  prev: Xung đột trước
+  next: Xung đột sau
+  apply: Áp dụng
+  apply_disabled: Hãy giải quyết hết xung đột trước
+  cancel: Huỷ
+  all_yours: Lấy của mình cho tất cả
+  all_theirs: Lấy của họ cho tất cả
+  take: Lấy
+  both: Lấy cả hai
+  base: Bản gốc
+  reset: Bỏ chọn
+  fold: Thu gọn
+  unfold: "⋯ %{n} dòng không đổi"
 op:
+  resolve_file: "Giải quyết %{path}"
+  get_file: "Lấy %{path}"
   fetch: Fetch
   pull: Pull
   push: Push
