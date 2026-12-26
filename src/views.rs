@@ -28,6 +28,13 @@ pub enum UiAct {
     StashBranch(usize),
     Open(PathBuf),
     ShowInFolder(PathBuf),
+    /// History of one file (`None` = whole repository).
+    FileHistory(Option<String>),
+    /// Blame a file in the working tree (`rev` None) or at a commit.
+    Blame {
+        rev: Option<String>,
+        path: String,
+    },
     /// Open the merge editor on a conflicted file.
     Merge(String),
     /// Open a terminal in this folder.
@@ -64,11 +71,30 @@ pub fn repo_ui(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
-        .show(ui, |ui| match tab.view {
-            View::Changes => changes_view(ui, tab, out),
-            View::History => history_view(ui, tab, out),
-            View::Stashes => stashes_view(ui, tab, out),
-            View::Console => console_view(ui, tab),
+        .show(ui, |ui| {
+            if let Some(b) = &mut tab.blame {
+                match b.ui(ui, format_time) {
+                    crate::blame::BlameOut::Commit(h) => {
+                        tab.blame = None;
+                        set_view(tab, View::History);
+                        tab.select_commit(&h);
+                    }
+                    crate::blame::BlameOut::Close => tab.blame = None,
+                    crate::blame::BlameOut::Nothing => {}
+                }
+                return;
+            }
+            if tab.blame_loading {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| ui.spinner());
+                return;
+            }
+            match tab.view {
+                View::Changes => changes_view(ui, tab, out),
+                View::History => history_view(ui, tab, out),
+                View::Stashes => stashes_view(ui, tab, out),
+                View::Console => console_view(ui, tab),
+            }
         });
 }
 
@@ -1031,6 +1057,19 @@ fn file_menu(ui: &mut Ui, tab: &RepoTab, f: &FileEntry, staged: bool, out: &mut 
         }
     }
     ctxmenu::separator(ui);
+    let tracked = f.kind != Kind::Untracked;
+    if ctxmenu::item(ui, None, &tr!("menu.file_history"), "", tracked).clicked() {
+        out.push(UiAct::FileHistory(Some(f.path.clone())));
+        ui.close();
+    }
+    if ctxmenu::item(ui, None, &tr!("menu.blame"), "", tracked && full.exists()).clicked() {
+        out.push(UiAct::Blame {
+            rev: None,
+            path: f.path.clone(),
+        });
+        ui.close();
+    }
+    ctxmenu::separator(ui);
     if ctxmenu::item(ui, Some(Icon::Open), &tr!("menu.open"), "", full.exists()).clicked() {
         out.push(UiAct::Open(full.clone()));
         ui.close();
@@ -1458,6 +1497,24 @@ fn history_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 if let Some(p) = pick {
                     show_branch(tab, p);
                 }
+                if let Some(p) = tab.log_path.clone() {
+                    egui::Frame::new()
+                        .fill(w11ui::style::accent(ui.visuals()).gamma_multiply(0.25))
+                        .corner_radius(4.0)
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(tr!("log.file_only", path = p)).small());
+                                if ui
+                                    .small_button("✕")
+                                    .on_hover_text(tr!("log.all_files"))
+                                    .clicked()
+                                {
+                                    out.push(UiAct::FileHistory(None));
+                                }
+                            });
+                        });
+                }
                 if tab.log_loading {
                     ui.spinner();
                 }
@@ -1871,6 +1928,22 @@ fn commit_details(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                                 )
                             });
                             get_file_items(ui, tab, &c.path, now, before, out);
+                            ctxmenu::separator(ui);
+                            if ctxmenu::item(ui, None, &tr!("menu.file_history"), "", true)
+                                .clicked()
+                            {
+                                out.push(UiAct::FileHistory(Some(c.path.clone())));
+                                ui.close();
+                            }
+                            if ctxmenu::item(ui, None, &tr!("menu.blame_at"), "", c.status != 'D')
+                                .clicked()
+                            {
+                                out.push(UiAct::Blame {
+                                    rev: Some(d.hash.clone()),
+                                    path: c.path.clone(),
+                                });
+                                ui.close();
+                            }
                             ctxmenu::separator(ui);
                             if ctxmenu::item(
                                 ui,

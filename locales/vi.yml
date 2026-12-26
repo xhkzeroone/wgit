@@ -74,6 +74,9 @@ menu:
   terminal: Mở terminal tại đây
   get_file: Lấy phiên bản này của tệp
   get_file_before: Lấy phiên bản trước commit này
+  file_history: Xem lịch sử của tệp này
+  blame: Blame (ai sửa từng dòng)
+  blame_at: Blame tại commit này
 bar:
   branch_tip: Nhánh
   fetch: Fetch
@@ -145,6 +148,8 @@ diff:
   empty: Không có khác biệt.
   binary: Tệp nhị phân.
 log:
+  file_only: "Tệp: %{path}"
+  all_files: Xem mọi tệp
   filter: Lọc (nội dung, tác giả, mã)
   all_branches: Mọi nhánh
   current: "Nhánh hiện tại (%{name})"
@@ -252,6 +257,12 @@ merge:
   reset: Bỏ chọn
   fold: Thu gọn
   unfold: "⋯ %{n} dòng không đổi"
+blame:
+  title: "Blame: %{path}"
+  at: "tại %{rev}"
+  working: bản đang làm việc
+  close: Đóng
+  not_committed: Chưa commit
 op:
   resolve_file: "Giải quyết %{path}"
   get_file: "Lấy %{path}"

@@ -553,6 +553,17 @@ impl App {
             }
             UiAct::Open(p) => open_external(&p),
             UiAct::ShowInFolder(p) => show_in_folder(&p),
+            UiAct::FileHistory(p) => {
+                if let Some(r) = self.active_repo() {
+                    r.file_history(p);
+                    views::set_view(r, View::History);
+                }
+            }
+            UiAct::Blame { rev, path } => {
+                if let Some(r) = self.active_repo() {
+                    r.open_blame(rev, &path);
+                }
+            }
             UiAct::Merge(p) => {
                 if let Some(r) = self.active_repo() {
                     views::set_view(r, View::Changes);

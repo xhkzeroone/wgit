@@ -6,6 +6,7 @@ macro_rules! tr {
 }
 
 mod app;
+mod blame;
 mod diff;
 mod gicons;
 mod git;

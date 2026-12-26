@@ -74,6 +74,9 @@ menu:
   terminal: Open a terminal here
   get_file: Get this version of the file
   get_file_before: Get the version before this commit
+  file_history: Show history of this file
+  blame: Blame (who changed each line)
+  blame_at: Blame at this commit
 bar:
   branch_tip: Branches
   fetch: Fetch
@@ -145,6 +148,8 @@ diff:
   empty: No differences.
   binary: Binary file.
 log:
+  file_only: "File: %{path}"
+  all_files: Show all files
   filter: Filter (message, author, hash)
   all_branches: All branches
   current: "Current branch (%{name})"
@@ -252,6 +257,12 @@ merge:
   reset: Undo choice
   fold: Fold
   unfold: "⋯ %{n} unchanged lines"
+blame:
+  title: "Blame: %{path}"
+  at: "at %{rev}"
+  working: working tree
+  close: Close
+  not_committed: Not committed yet
 op:
   resolve_file: "Resolve %{path}"
   get_file: "Get %{path}"

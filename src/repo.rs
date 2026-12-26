@@ -53,6 +53,7 @@ enum Msg {
     },
     Identity(String),
     LastMessage(String),
+    Blame(Result<crate::blame::Blame, String>),
     Merge(String, Result<crate::merge::Merge, String>),
 }
 
@@ -99,6 +100,11 @@ pub struct RepoTab {
     /// Only this branch in the history (`None` = all).
     pub log_branch: Option<String>,
     pub log_filter: String,
+    /// History of one file only.
+    pub log_path: Option<String>,
+    /// Blame shown over the current view, or being loaded.
+    pub blame: Option<crate::blame::Blame>,
+    pub blame_loading: bool,
     pub sel_commit: Option<String>,
     pub detail: Option<CommitDetail>,
     pub sel_change: Option<usize>,
@@ -166,6 +172,9 @@ impl RepoTab {
             sel_file: None,
             sel_stash: None,
             merge: None,
+            log_path: None,
+            blame: None,
+            blame_loading: false,
             merge_loading: None,
             stash_files: vec![],
             sel_stash_file: None,
@@ -226,7 +235,8 @@ impl RepoTab {
         self.log_loaded = true;
         let (root, generation, limit) = (self.root.clone(), self.log_gen, self.log_limit);
         let revs: Vec<String> = self.log_branch.iter().cloned().collect();
-        self.spawn(move || Msg::Log(generation, git::log(&root, &revs, limit)));
+        let path = self.log_path.clone();
+        self.spawn(move || Msg::Log(generation, git::log(&root, &revs, limit, path.as_deref())));
     }
 
     pub fn select_commit(&mut self, hash: &str) {
@@ -279,6 +289,25 @@ impl RepoTab {
             path: path.to_owned(),
             staged,
         });
+    }
+
+    /// History of one file (`None` = of the whole repository).
+    pub fn file_history(&mut self, path: Option<String>) {
+        self.blame = None;
+        self.blame_loading = false;
+        if self.log_path != path || !self.log_loaded {
+            self.log_path = path;
+            self.log_branch = None;
+            self.load_log();
+        }
+    }
+
+    /// Blame of `path` in the working tree (`rev` = None) or at a commit.
+    pub fn open_blame(&mut self, rev: Option<String>, path: &str) {
+        let (root, p) = (self.root.clone(), path.to_owned());
+        self.blame = None;
+        self.blame_loading = true;
+        self.spawn(move || Msg::Blame(crate::blame::load(&root, rev.as_deref(), &p)));
     }
 
     /// Opens the merge editor on a conflicted file.
@@ -406,11 +435,21 @@ impl RepoTab {
                     if self.sel_commit.as_deref() == Some(h.as_str()) {
                         match r {
                             Ok(d) => {
+                                // in a file's history, show that file
+                                let pick = self
+                                    .log_path
+                                    .as_ref()
+                                    .and_then(|p| {
+                                        d.files.iter().position(|c| {
+                                            &c.path == p || c.orig.as_ref() == Some(p)
+                                        })
+                                    })
+                                    .unwrap_or(0);
                                 let first =
-                                    d.files.first().map(|c| (c.path.clone(), c.orig.clone()));
+                                    d.files.get(pick).map(|c| (c.path.clone(), c.orig.clone()));
                                 self.detail = Some(d);
                                 if let Some((path, orig)) = first {
-                                    self.sel_change = Some(0);
+                                    self.sel_change = Some(pick);
                                     self.show_diff(DiffKey::Commit {
                                         hash: h,
                                         path,
@@ -470,6 +509,15 @@ impl RepoTab {
                         self.merge_loading = None;
                         match m {
                             Ok(m) => self.merge = Some(m),
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                }
+                Msg::Blame(b) => {
+                    if self.blame_loading {
+                        self.blame_loading = false;
+                        match b {
+                            Ok(b) => self.blame = Some(b),
                             Err(e) => self.error = Some(e),
                         }
                     }

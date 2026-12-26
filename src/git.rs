@@ -476,10 +476,20 @@ pub struct Commit {
 }
 
 /// `revs` empty = all branches.
-pub fn log(root: &Path, revs: &[String], limit: usize) -> Result<Vec<Commit>, String> {
+/// `path`: only commits that touched this file, following renames.
+pub fn log(
+    root: &Path,
+    revs: &[String],
+    limit: usize,
+    path: Option<&str>,
+) -> Result<Vec<Commit>, String> {
     let fmt = format!("--format=%H{FS}%P{FS}%an{FS}%ae{FS}%at{FS}%D{FS}%s{RS}");
     let n = format!("-n{limit}");
     let mut args = vec!["log", "--topo-order", "--decorate=full", &fmt, &n];
+    if path.is_some() {
+        // rewrite parents so the graph of the file's history stays connected
+        args.extend(["--follow", "--parents"]);
+    }
     let revs: Vec<&str> = revs.iter().map(String::as_str).collect();
     if revs.is_empty() {
         args.extend(["--branches", "--remotes", "--tags"]);
@@ -491,6 +501,9 @@ pub fn log(root: &Path, revs: &[String], limit: usize) -> Result<Vec<Commit>, St
         args.extend(revs.iter());
     }
     args.push("--");
+    if let Some(p) = path {
+        args.push(p);
+    }
     let out = match git(root, &args) {
         Ok(o) => o,
         // empty repository: no commits yet
