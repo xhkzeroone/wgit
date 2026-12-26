@@ -191,6 +191,29 @@ fn fill(ui: &mut Ui) {
     ui.expand_to_include_rect(r);
 }
 
+/// A view's title row: the title on the left, `buttons` (added right to left) on the right,
+/// with room around them.
+fn header(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
+    header_row(ui, |ui| {
+        ui.label(RichText::new(title).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(12.0);
+            buttons(ui);
+        });
+    });
+}
+
+/// A 30 px row with room above and on the left, for a view's title and buttons.
+fn header_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.add_space(6.0);
+    let size = egui::vec2(ui.available_width(), 30.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.add_space(10.0);
+        contents(ui);
+    });
+    ui.add_space(2.0);
+}
+
 fn separator(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(9.0, 24.0), Sense::hover());
     ui.painter().vline(
@@ -1012,8 +1035,7 @@ fn changes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             };
             let entry = tab.files().find(|f| f.path == path).cloned();
             // header: path and file buttons
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
+            header_row(ui, |ui| {
                 ui.label(RichText::new(&path).strong());
                 ui.label(
                     RichText::new(if staged {
@@ -1025,7 +1047,7 @@ fn changes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                     .color(ui.visuals().weak_text_color()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(4.0);
+                    ui.add_space(12.0);
                     if let Some(f) = &entry {
                         if icons::button(ui, Icon::Open, &tr!("menu.open"), false).clicked() {
                             out.push(UiAct::Open(tab.root.join(&f.path)));
@@ -1363,6 +1385,7 @@ fn history_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                     ui.spinner();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(12.0);
                     let more = if tab.log.len() >= tab.log_limit {
                         "+"
                     } else {
@@ -1493,7 +1516,8 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 let date_w = 128.0;
                 let author_w = (rect.width() * 0.16).clamp(80.0, 170.0);
                 let hash_w = 70.0;
-                let right = rect.max.x - 6.0;
+                // room for the scroll bar that floats over the right edge
+                let right = rect.max.x - 16.0;
                 let weak = ui.visuals().weak_text_color();
                 p.text(
                     pos2(right, mid),
@@ -1900,28 +1924,23 @@ fn stashes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 }
                 return;
             };
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new(format!("stash@{{{i}}}")).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(8.0);
-                    ui.add_enabled_ui(tab.busy.is_none(), |ui| {
-                        if ui.button(tr!("stash.drop")).clicked() {
-                            out.push(UiAct::Git(GitAct::StashDrop(i)));
-                        }
-                        if ui.button(tr!("stash.pop")).clicked() {
-                            out.push(UiAct::Git(GitAct::StashApply {
-                                index: i,
-                                pop: true,
-                            }));
-                        }
-                        if ui.button(tr!("stash.apply")).clicked() {
-                            out.push(UiAct::Git(GitAct::StashApply {
-                                index: i,
-                                pop: false,
-                            }));
-                        }
-                    });
+            header(ui, &format!("stash@{{{i}}}"), |ui| {
+                ui.add_enabled_ui(tab.busy.is_none(), |ui| {
+                    if ui.button(tr!("stash.drop")).clicked() {
+                        out.push(UiAct::Git(GitAct::StashDrop(i)));
+                    }
+                    if ui.button(tr!("stash.pop")).clicked() {
+                        out.push(UiAct::Git(GitAct::StashApply {
+                            index: i,
+                            pop: true,
+                        }));
+                    }
+                    if ui.button(tr!("stash.apply")).clicked() {
+                        out.push(UiAct::Git(GitAct::StashApply {
+                            index: i,
+                            pop: false,
+                        }));
+                    }
                 });
             });
             ui.separator();
@@ -1933,16 +1952,10 @@ fn stashes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
 // Console
 
 fn console_view(ui: &mut Ui, tab: &mut RepoTab) {
-    ui.add_space(6.0);
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
-        ui.add_space(10.0);
-        ui.label(RichText::new(tr!("console.title")).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(10.0);
-            if ui.button(tr!("console.clear")).clicked() {
-                tab.console.clear();
-            }
-        });
+    header(ui, &tr!("console.title"), |ui| {
+        if ui.button(tr!("console.clear")).clicked() {
+            tab.console.clear();
+        }
     });
     ui.separator();
     if tab.console.is_empty() {
