@@ -1933,11 +1933,12 @@ fn stashes_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
 // Console
 
 fn console_view(ui: &mut Ui, tab: &mut RepoTab) {
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
+    ui.add_space(6.0);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.add_space(10.0);
         ui.label(RichText::new(tr!("console.title")).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             if ui.button(tr!("console.clear")).clicked() {
                 tab.console.clear();
             }
