@@ -28,6 +28,25 @@ pub enum UiAct {
     StashBranch(usize),
     Open(PathBuf),
     ShowInFolder(PathBuf),
+    /// Edit the message of a commit.
+    Reword(String),
+    /// Prepare a `fixup!` (or `squash!`) commit of the local changes for a commit.
+    Fixup {
+        hash: String,
+        squash: bool,
+    },
+    /// The interactive rebase dialog from a commit (included) up to HEAD.
+    RebaseFrom(String),
+    /// Select a commit in History and bring it into view.
+    GoTo(String),
+    /// Ask for a hash, branch or tag to go to.
+    GoToPrompt,
+    /// Compare `from` with `to` (`None` = the working tree).
+    Compare {
+        from: String,
+        to: Option<String>,
+        path: Option<String>,
+    },
     /// History of one file (`None` = whole repository).
     FileHistory(Option<String>),
     /// Blame a file in the working tree (`rev` None) or at a commit.
@@ -84,9 +103,13 @@ pub fn repo_ui(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 }
                 return;
             }
-            if tab.blame_loading {
+            if tab.blame_loading || tab.compare_loading {
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| ui.spinner());
+                return;
+            }
+            if tab.compare.is_some() {
+                compare_view(ui, tab, out);
                 return;
             }
             match tab.view {
@@ -511,6 +534,8 @@ fn sidebar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                                     out.push(UiAct::Git(GitAct::CheckoutRemote(b.name.clone())));
                                     ui.close();
                                 }
+                                ctxmenu::separator(ui);
+                                compare_items(ui, &b.name, false, out);
                                 if ctxmenu::item(
                                     ui,
                                     Some(Icon::Plus),
@@ -603,6 +628,8 @@ fn sidebar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                                     out.push(UiAct::Git(GitAct::CheckoutCommit(t.clone())));
                                     ui.close();
                                 }
+                                ctxmenu::separator(ui);
+                                compare_items(ui, t, false, out);
                                 if ctxmenu::item(
                                     ui,
                                     Some(Icon::Plus),
@@ -649,6 +676,27 @@ fn sidebar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         });
 }
 
+/// "Compare with current" and "Show diff with working tree" for a branch or tag.
+fn compare_items(ui: &mut Ui, name: &str, is_head: bool, out: &mut Vec<UiAct>) {
+    if ctxmenu::item(ui, None, &tr!("menu.compare_current"), "", !is_head).clicked() {
+        out.push(UiAct::Compare {
+            from: "HEAD".into(),
+            to: Some(name.to_owned()),
+            path: None,
+        });
+        ui.close();
+    }
+    if ctxmenu::item(ui, None, &tr!("menu.diff_worktree"), "", true).clicked() {
+        out.push(UiAct::Compare {
+            from: name.to_owned(),
+            to: None,
+            path: None,
+        });
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+}
+
 fn local_branch_menu(
     ui: &mut Ui,
     b: &crate::git::Branch,
@@ -660,6 +708,8 @@ fn local_branch_menu(
         out.push(UiAct::Git(GitAct::Checkout(b.name.clone())));
         ui.close();
     }
+    ctxmenu::separator(ui);
+    compare_items(ui, &b.name, b.head, out);
     if ctxmenu::item(
         ui,
         Some(Icon::Plus),
@@ -1383,7 +1433,17 @@ fn commit_box(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
 }
 
 /// The diff of `tab.diff`, with hunk buttons. Returns the git action of a clicked hunk button.
-fn diff_pane(ui: &mut Ui, tab: &RepoTab, actions: &[(HunkAction, String)]) -> Option<GitAct> {
+fn diff_pane(ui: &mut Ui, tab: &mut RepoTab, actions: &[(HunkAction, String)]) -> Option<GitAct> {
+    if tab.diff_key.is_some() {
+        let id = format!("{:?}", tab.diff_key);
+        ui.add_space(2.0);
+        if crate::diff::toolbar(ui, &id)
+            && let Some(k) = tab.diff_key.clone()
+        {
+            tab.show_diff(k);
+        }
+        ui.separator();
+    }
     if let Some(e) = &tab.diff_err {
         empty_note(ui, e);
         return None;
@@ -1403,8 +1463,14 @@ fn diff_pane(ui: &mut Ui, tab: &RepoTab, actions: &[(HunkAction, String)]) -> Op
         empty_note(ui, &tr!("diff.binary"));
         return None;
     }
-    let acts: Vec<(HunkAction, &str)> = actions.iter().map(|(a, s)| (*a, s.as_str())).collect();
     let id = format!("{:?}", tab.diff_key);
+    // hunks of a diff that ignores whitespace do not apply to the file
+    let ws_keep = crate::diff::opts().ws == crate::diff::Ws::Keep;
+    let acts: Vec<(HunkAction, &str)> = if ws_keep {
+        actions.iter().map(|(a, s)| (*a, s.as_str())).collect()
+    } else {
+        vec![]
+    };
     let (h, a) = diff::view(ui, id, d, &acts)?;
     let patch = d.hunk_patch(raw, h)?;
     Some(GitAct::Hunk { patch, action: a })
@@ -1595,140 +1661,179 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     let mut near_end = false;
     let head = tab.status.as_ref().and_then(|s| s.oid.clone());
     let cur_branch = tab.status.as_ref().and_then(|s| s.branch.clone());
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show_rows(ui, ROW_H, rows.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if range.end + 20 >= rows.len() {
-                near_end = true;
+    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(h) = tab.scroll_to_commit.take() {
+        match rows.iter().position(|&i| tab.log[i].hash == h) {
+            Some(ri) => {
+                let y = (ri as f32 * ROW_H - ui.available_height() / 2.0).max(0.0);
+                area = area.vertical_scroll_offset(y);
             }
-            for ri in range {
-                let i = rows[ri];
-                let c = &tab.log[i];
-                let selected = tab.sel_commit.as_deref() == Some(c.hash.as_str());
-                let (rect, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-                let v = ui.style().interact_selectable(&resp, selected);
-                if selected || resp.hovered() {
-                    ui.painter().rect_filled(rect, 4.0, v.weak_bg_fill);
-                }
-                let p = ui.painter().with_clip_rect(rect);
-                let x0 = rect.min.x + 6.0;
-                let cx = |col: usize| x0 + col as f32 * LANE_W + LANE_W / 2.0;
-                let (top, mid, bot) = (rect.min.y, rect.center().y, rect.max.y);
-                if graph && let Some(g) = tab.graph.get(i) {
-                    for &(f, t) in &g.top {
-                        if f < 16 && t < 16 {
-                            p.line_segment(
-                                [pos2(cx(f), top), pos2(cx(t), mid)],
-                                Stroke::new(1.6, lane_color(f, dark)),
-                            );
-                        }
-                    }
-                    for &(f, t) in &g.bottom {
-                        if f < 16 && t < 16 {
-                            p.line_segment(
-                                [pos2(cx(f), mid), pos2(cx(t), bot)],
-                                Stroke::new(1.6, lane_color(t, dark)),
-                            );
-                        }
-                    }
-                    let col = g.col.min(15);
-                    let dot = pos2(cx(col), mid);
-                    if head.as_deref() == Some(c.hash.as_str()) {
-                        p.circle_filled(dot, 5.0, ui.visuals().panel_fill);
-                        p.circle_stroke(dot, 4.5, Stroke::new(2.0, lane_color(col, dark)));
-                    } else {
-                        p.circle_filled(
-                            dot,
-                            if c.parents.len() > 1 { 3.0 } else { 4.0 },
-                            lane_color(col, dark),
+            // not loaded yet: load more and try again
+            None if tab.log.len() >= tab.log_limit && !tab.log_loading => {
+                tab.log_limit += 1000;
+                tab.load_log();
+                tab.scroll_to_commit = Some(h);
+            }
+            None if tab.log_loading => tab.scroll_to_commit = Some(h),
+            None => {}
+        }
+    }
+    let mut select2: Option<String> = None;
+    let sel2 = tab.sel_commit2.clone();
+    let log = &tab.log;
+    area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if range.end + 20 >= rows.len() {
+            near_end = true;
+        }
+        for ri in range {
+            let i = rows[ri];
+            let c = &log[i];
+            let selected = tab.sel_commit.as_deref() == Some(c.hash.as_str())
+                || sel2.as_deref() == Some(c.hash.as_str());
+            let (rect, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+            let v = ui.style().interact_selectable(&resp, selected);
+            if selected || resp.hovered() {
+                ui.painter().rect_filled(rect, 4.0, v.weak_bg_fill);
+            }
+            let p = ui.painter().with_clip_rect(rect);
+            let x0 = rect.min.x + 6.0;
+            let cx = |col: usize| x0 + col as f32 * LANE_W + LANE_W / 2.0;
+            let (top, mid, bot) = (rect.min.y, rect.center().y, rect.max.y);
+            if graph && let Some(g) = tab.graph.get(i) {
+                for &(f, t) in &g.top {
+                    if f < 16 && t < 16 {
+                        p.line_segment(
+                            [pos2(cx(f), top), pos2(cx(t), mid)],
+                            Stroke::new(1.6, lane_color(f, dark)),
                         );
                     }
                 }
-                // date, author at the right; subject + refs in the rest
-                let date_w = 128.0;
-                let author_w = (rect.width() * 0.16).clamp(80.0, 170.0);
-                let hash_w = 70.0;
-                // room for the scroll bar that floats over the right edge
-                let right = rect.max.x - 16.0;
-                let weak = ui.visuals().weak_text_color();
-                p.text(
-                    pos2(right, mid),
-                    egui::Align2::RIGHT_CENTER,
-                    short(&c.hash),
-                    egui::TextStyle::Monospace.resolve(ui.style()),
-                    weak,
-                );
-                p.text(
-                    pos2(right - hash_w - date_w, mid),
-                    egui::Align2::LEFT_CENTER,
-                    format_time(c.time),
-                    small.clone(),
-                    weak,
-                );
-                let ax = right - hash_w - date_w - author_w;
-                p.with_clip_rect(Rect::from_min_max(
-                    pos2(ax, top),
-                    pos2(ax + author_w - 8.0, bot),
-                ))
-                .text(
-                    pos2(ax, mid),
-                    egui::Align2::LEFT_CENTER,
-                    &c.author,
-                    small.clone(),
-                    weak,
-                );
-                let mut x = x0 + graph_w;
-                let subj_clip = Rect::from_min_max(pos2(x, top), pos2(ax - 10.0, bot));
-                let sp = p.with_clip_rect(subj_clip);
-                for r in &c.refs {
-                    let (text, kind) = ref_badge(r, cur_branch.as_deref(), &tab.refs.remotes);
-                    let g = sp.layout_no_wrap(text, small.clone(), ui.visuals().text_color());
-                    let br = Rect::from_min_size(pos2(x, mid - 9.0), vec2(g.size().x + 12.0, 18.0));
-                    let col = match kind {
-                        Badge::Head => w11ui::style::accent(ui.visuals()),
-                        Badge::Local => gicons::accent(ui, G::Branch),
-                        Badge::Remote => lane_color(6, dark),
-                        Badge::Tag => gicons::accent(ui, G::Tag),
-                    };
-                    sp.rect_filled(br, 9.0, col.gamma_multiply(0.18));
-                    sp.rect_stroke(
-                        br,
-                        9.0,
-                        Stroke::new(1.0, col.gamma_multiply(0.7)),
-                        egui::StrokeKind::Inside,
-                    );
-                    sp.galley(
-                        pos2(br.min.x + 6.0, mid - g.size().y / 2.0),
-                        g,
-                        ui.visuals().text_color(),
-                    );
-                    x = br.max.x + 4.0;
+                for &(f, t) in &g.bottom {
+                    if f < 16 && t < 16 {
+                        p.line_segment(
+                            [pos2(cx(f), mid), pos2(cx(t), bot)],
+                            Stroke::new(1.6, lane_color(t, dark)),
+                        );
+                    }
                 }
-                let strong = if head.as_deref() == Some(c.hash.as_str()) {
-                    ui.visuals().strong_text_color()
+                let col = g.col.min(15);
+                let dot = pos2(cx(col), mid);
+                if head.as_deref() == Some(c.hash.as_str()) {
+                    p.circle_filled(dot, 5.0, ui.visuals().panel_fill);
+                    p.circle_stroke(dot, 4.5, Stroke::new(2.0, lane_color(col, dark)));
                 } else {
-                    ui.visuals().text_color()
-                };
-                sp.text(
-                    pos2(x + 2.0, mid),
-                    egui::Align2::LEFT_CENTER,
-                    &c.subject,
-                    body.clone(),
-                    strong,
-                );
-                if resp.clicked() || resp.secondary_clicked() {
-                    select = Some(c.hash.clone());
+                    p.circle_filled(
+                        dot,
+                        if c.parents.len() > 1 { 3.0 } else { 4.0 },
+                        lane_color(col, dark),
+                    );
                 }
-                let resp = resp.on_hover_text(format!("{}\n{} <{}>", c.subject, c.author, c.email));
-                let hash = c.hash.clone();
-                let refs = c.refs.clone();
-                resp.context_menu(|ui| commit_menu(ui, &hash, &refs, cur_branch.as_deref(), out));
             }
-        });
+            // date, author at the right; subject + refs in the rest
+            let date_w = 128.0;
+            let author_w = (rect.width() * 0.16).clamp(80.0, 170.0);
+            let hash_w = 70.0;
+            // room for the scroll bar that floats over the right edge
+            let right = rect.max.x - 16.0;
+            let weak = ui.visuals().weak_text_color();
+            p.text(
+                pos2(right, mid),
+                egui::Align2::RIGHT_CENTER,
+                short(&c.hash),
+                egui::TextStyle::Monospace.resolve(ui.style()),
+                weak,
+            );
+            p.text(
+                pos2(right - hash_w - date_w, mid),
+                egui::Align2::LEFT_CENTER,
+                format_time(c.time),
+                small.clone(),
+                weak,
+            );
+            let ax = right - hash_w - date_w - author_w;
+            p.with_clip_rect(Rect::from_min_max(
+                pos2(ax, top),
+                pos2(ax + author_w - 8.0, bot),
+            ))
+            .text(
+                pos2(ax, mid),
+                egui::Align2::LEFT_CENTER,
+                &c.author,
+                small.clone(),
+                weak,
+            );
+            let mut x = x0 + graph_w;
+            let subj_clip = Rect::from_min_max(pos2(x, top), pos2(ax - 10.0, bot));
+            let sp = p.with_clip_rect(subj_clip);
+            for r in &c.refs {
+                let (text, kind) = ref_badge(r, cur_branch.as_deref(), &tab.refs.remotes);
+                let g = sp.layout_no_wrap(text, small.clone(), ui.visuals().text_color());
+                let br = Rect::from_min_size(pos2(x, mid - 9.0), vec2(g.size().x + 12.0, 18.0));
+                let col = match kind {
+                    Badge::Head => w11ui::style::accent(ui.visuals()),
+                    Badge::Local => gicons::accent(ui, G::Branch),
+                    Badge::Remote => lane_color(6, dark),
+                    Badge::Tag => gicons::accent(ui, G::Tag),
+                };
+                sp.rect_filled(br, 9.0, col.gamma_multiply(0.18));
+                sp.rect_stroke(
+                    br,
+                    9.0,
+                    Stroke::new(1.0, col.gamma_multiply(0.7)),
+                    egui::StrokeKind::Inside,
+                );
+                sp.galley(
+                    pos2(br.min.x + 6.0, mid - g.size().y / 2.0),
+                    g,
+                    ui.visuals().text_color(),
+                );
+                x = br.max.x + 4.0;
+            }
+            let strong = if head.as_deref() == Some(c.hash.as_str()) {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().text_color()
+            };
+            sp.text(
+                pos2(x + 2.0, mid),
+                egui::Align2::LEFT_CENTER,
+                &c.subject,
+                body.clone(),
+                strong,
+            );
+            let ctrl = ui.input(|i| i.modifiers.command);
+            if resp.clicked() && ctrl && tab.sel_commit.as_deref() != Some(c.hash.as_str()) {
+                select2 = Some(c.hash.clone());
+            } else if resp.clicked() || (resp.secondary_clicked() && !selected) {
+                select = Some(c.hash.clone());
+            }
+            let resp = resp.on_hover_text(format!("{}\n{} <{}>", c.subject, c.author, c.email));
+            let m = MenuCommit {
+                hash: c.hash.clone(),
+                refs: c.refs.clone(),
+                parent: c.parents.first().cloned(),
+                child: log
+                    .iter()
+                    .rev()
+                    .find(|x| x.parents.iter().any(|p| *p == c.hash))
+                    .map(|x| x.hash.clone()),
+                other: [tab.sel_commit.clone(), sel2.clone()]
+                    .into_iter()
+                    .flatten()
+                    .find(|h| *h != c.hash)
+                    .filter(|_| sel2.is_some()),
+            };
+            resp.context_menu(|ui| commit_menu(ui, &m, cur_branch.as_deref(), out));
+        }
+    });
     if let Some(h) = select {
+        tab.sel_commit2 = None;
         tab.select_commit(&h);
+    }
+    if let Some(h) = select2 {
+        tab.sel_commit2 = Some(h);
     }
     // scrolled to the end of what is loaded: load more
     if near_end && filter.is_empty() && !tab.log_loading && tab.log.len() >= tab.log_limit {
@@ -1766,7 +1871,19 @@ fn ref_badge(r: &str, cur: Option<&str>, remotes: &[String]) -> (String, Badge) 
     (r.to_owned(), Badge::Local)
 }
 
-fn commit_menu(ui: &mut Ui, hash: &str, refs: &[String], cur: Option<&str>, out: &mut Vec<UiAct>) {
+/// What the history list's context menu needs to know about a commit.
+pub struct MenuCommit {
+    pub hash: String,
+    pub refs: Vec<String>,
+    pub parent: Option<String>,
+    /// The newest loaded commit having it as a parent.
+    pub child: Option<String>,
+    /// The other commit picked with Ctrl+click.
+    pub other: Option<String>,
+}
+
+fn commit_menu(ui: &mut Ui, m: &MenuCommit, cur: Option<&str>, out: &mut Vec<UiAct>) {
+    let (hash, refs) = (m.hash.as_str(), m.refs.as_slice());
     ctxmenu::begin(ui);
     if ctxmenu::item(ui, Some(Icon::Copy), &tr!("menu.copy_hash"), "", true).clicked() {
         out.push(UiAct::Copy(hash.to_owned()));
@@ -1799,7 +1916,101 @@ fn commit_menu(ui: &mut Ui, hash: &str, refs: &[String], cur: Option<&str>, out:
         out.push(UiAct::Git(GitAct::Revert(hash.to_owned())));
         ui.close();
     }
+    ctxmenu::separator(ui);
+    // rewriting history (commits of the current branch)
+    let item = |ui: &mut Ui, label: String, act: UiAct, out: &mut Vec<UiAct>| {
+        if ctxmenu::item(ui, None, &label, "", cur.is_some()).clicked() {
+            out.push(act);
+            ui.close();
+        }
+    };
+    item(ui, tr!("menu.reword"), UiAct::Reword(hash.to_owned()), out);
+    item(
+        ui,
+        tr!("menu.fixup"),
+        UiAct::Fixup {
+            hash: hash.to_owned(),
+            squash: false,
+        },
+        out,
+    );
+    item(
+        ui,
+        tr!("menu.squash_into"),
+        UiAct::Fixup {
+            hash: hash.to_owned(),
+            squash: true,
+        },
+        out,
+    );
+    item(
+        ui,
+        tr!("menu.drop_commit"),
+        UiAct::Git(GitAct::RewriteOne {
+            hash: hash.to_owned(),
+            action: crate::rewrite::Action::Drop,
+            message: None,
+        }),
+        out,
+    );
+    item(
+        ui,
+        tr!("menu.rebase_from"),
+        UiAct::RebaseFrom(hash.to_owned()),
+        out,
+    );
+    item(
+        ui,
+        tr!("menu.push_up_to"),
+        UiAct::Git(GitAct::PushUpTo(hash.to_owned())),
+        out,
+    );
+    ctxmenu::separator(ui);
+    // comparing
+    if ctxmenu::item(
+        ui,
+        None,
+        &tr!("menu.compare_versions"),
+        if m.other.is_some() { "" } else { "Ctrl+click" },
+        m.other.is_some(),
+    )
+    .clicked()
+        && let Some(o) = &m.other
+    {
+        out.push(UiAct::Compare {
+            from: o.clone(),
+            to: Some(hash.to_owned()),
+            path: None,
+        });
+        ui.close();
+    }
+    if ctxmenu::item(ui, None, &tr!("menu.diff_worktree"), "", true).clicked() {
+        out.push(UiAct::Compare {
+            from: hash.to_owned(),
+            to: None,
+            path: None,
+        });
+        ui.close();
+    }
+    ctxmenu::separator(ui);
+    if ctxmenu::item(ui, None, &tr!("menu.go_parent"), "", m.parent.is_some()).clicked()
+        && let Some(p) = &m.parent
+    {
+        out.push(UiAct::GoTo(p.clone()));
+        ui.close();
+    }
+    if ctxmenu::item(ui, None, &tr!("menu.go_child"), "", m.child.is_some()).clicked()
+        && let Some(c) = &m.child
+    {
+        out.push(UiAct::GoTo(c.clone()));
+        ui.close();
+    }
+    if ctxmenu::item(ui, None, &tr!("menu.go_to"), "Ctrl+G", true).clicked() {
+        out.push(UiAct::GoToPrompt);
+        ui.close();
+    }
     if let Some(b) = cur {
+        ctxmenu::separator(ui);
         ctxmenu::submenu(ui, None, &tr!("menu.reset_to", name = b), |ui| {
             ctxmenu::begin(ui);
             for (mode, label) in [
@@ -1935,6 +2146,16 @@ fn commit_details(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                                 out.push(UiAct::FileHistory(Some(c.path.clone())));
                                 ui.close();
                             }
+                            if ctxmenu::item(ui, None, &tr!("menu.compare_local"), "", true)
+                                .clicked()
+                            {
+                                out.push(UiAct::Compare {
+                                    from: d.hash.clone(),
+                                    to: None,
+                                    path: Some(c.path.clone()),
+                                });
+                                ui.close();
+                            }
                             if ctxmenu::item(ui, None, &tr!("menu.blame_at"), "", c.status != 'D')
                                 .clicked()
                             {
@@ -1974,6 +2195,53 @@ fn commit_details(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         .frame(egui::Frame::new())
         .show(ui, |ui| {
             diff_pane(ui, tab, &[]);
+        });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Compare
+
+fn compare_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
+    let Some(c) = &tab.compare else { return };
+    let title = c.title();
+    let mut close = false;
+    header(ui, &title, |ui| {
+        if ui.button(tr!("blame.close")).clicked() {
+            close = true;
+        }
+    });
+    ui.separator();
+    if close {
+        tab.compare = None;
+        return;
+    }
+    let mut res = crate::compare::CompareOut::Nothing;
+    egui::Panel::left(("compare_list", &tab.id))
+        .resizable(true)
+        .default_size(360.0)
+        .size_range(220.0..=700.0)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
+        .show(ui, |ui| {
+            fill(ui);
+            if let Some(c) = &mut tab.compare {
+                res = c.list(ui, |ui, f, sel| {
+                    file_row(ui, &f.path, f.orig.as_deref(), f.status, sel, None).0
+                });
+            }
+        });
+    match res {
+        crate::compare::CompareOut::File(i) => tab.compare_file(i),
+        crate::compare::CompareOut::Commit(h) => out.push(UiAct::GoTo(h)),
+        _ => {}
+    }
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new())
+        .show(ui, |ui| {
+            if tab.compare.as_ref().is_some_and(|c| c.sel.is_none()) {
+                empty_note(ui, &tr!("compare.pick"));
+            } else {
+                diff_pane(ui, tab, &[]);
+            }
         });
 }
 

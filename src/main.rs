@@ -7,13 +7,16 @@ macro_rules! tr {
 
 mod app;
 mod blame;
+mod compare;
 mod diff;
 mod gicons;
 mod git;
 mod graph;
 mod merge;
 mod ops;
+mod rebase_dlg;
 mod repo;
+mod rewrite;
 mod session;
 mod views;
 

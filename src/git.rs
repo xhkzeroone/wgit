@@ -70,7 +70,15 @@ fn command(dir: &Path, args: &[&str]) -> Command {
 
 /// Run git in `dir`, optionally feeding `input` on stdin.
 pub fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Output {
+    run_env(dir, args, input, &[])
+}
+
+/// [`run`] with extra environment variables.
+pub fn run_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
     let mut c = command(dir, args);
+    for (k, v) in env {
+        c.env(k, v);
+    }
     if input.is_some() {
         c.stdin(Stdio::piped());
     }
@@ -127,7 +135,16 @@ pub fn error_text(o: &Output) -> String {
 
 /// Run a command that changes the repository, and describe it for the console.
 pub fn op(dir: &Path, args: &[&str], input: Option<&[u8]>) -> (Result<String, String>, Ran) {
-    let o = run(dir, args, input);
+    op_env(dir, args, input, &[])
+}
+
+pub fn op_env(
+    dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    env: &[(&str, &str)],
+) -> (Result<String, String>, Ran) {
+    let o = run_env(dir, args, input, env);
     let mut text = o.stdout.trim_end().to_owned();
     let err = o.stderr.trim_end();
     if !err.is_empty() {
@@ -666,6 +683,10 @@ pub fn commit_file_diff(
         "--",
         path,
     ];
+    // whitespace options go before the revision
+    for (k, f) in crate::diff::ws_flags().iter().enumerate() {
+        args.insert(1 + k, f);
+    }
     if let Some(o) = orig {
         args.push(o);
     }
@@ -691,6 +712,7 @@ pub fn file_diff(root: &Path, f: &FileEntry, staged: bool) -> Result<String, Str
         Kind::Conflict => git(root, &["diff", "--", &f.path]),
         Kind::Changed => {
             let mut args = vec!["diff", "-M"];
+            args.extend(crate::diff::ws_flags());
             if staged {
                 args.push("--cached");
             }
@@ -739,11 +761,37 @@ pub fn stash_files(root: &Path, index: usize) -> Vec<(Change, String)> {
     v
 }
 
+/// `path` between two revisions, or a revision and the working tree (`to` = None).
+pub fn range_diff(
+    root: &Path,
+    from: &str,
+    to: Option<&str>,
+    path: &str,
+    orig: Option<&str>,
+) -> Result<String, String> {
+    let mut args = vec!["diff", "-M"];
+    args.extend(crate::diff::ws_flags());
+    args.push(from);
+    if let Some(t) = to {
+        args.push(t);
+    }
+    args.extend(["--", path]);
+    if let Some(o) = orig {
+        args.push(o);
+    }
+    git(root, &args)
+}
+
 pub fn stash_diff(root: &Path, index: usize) -> Result<String, String> {
     let s = format!("stash@{{{index}}}");
     let o = git(
         root,
-        &["stash", "show", "-p", "-M", "--include-untracked", &s],
+        &[
+            &["stash", "show", "-p", "-M", "--include-untracked"][..],
+            crate::diff::ws_flags(),
+            &[s.as_str()][..],
+        ]
+        .concat(),
     );
     // older git: no --include-untracked
     o.or_else(|_| git(root, &["stash", "show", "-p", "-M", &s]))

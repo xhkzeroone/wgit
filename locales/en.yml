@@ -19,6 +19,19 @@ welcome:
   open_here: Open
   forget: Remove from this list
 menu:
+  squash_into: "Squash into…"
+  reword: "Edit commit message…"
+  rebase_from: "Interactively rebase from here…"
+  push_up_to: "Push all up to here"
+  go_to: "Go to hash, branch or tag…"
+  go_parent: "Go to parent commit"
+  go_child: "Go to child commit"
+  fixup: "Fixup…"
+  drop_commit: "Drop commit"
+  diff_worktree: "Show diff with working tree"
+  compare_versions: "Compare versions"
+  compare_local: "Compare with local"
+  compare_current: "Compare with current branch"
   file: _File
   git: _Git
   view: _View
@@ -145,6 +158,14 @@ hunk:
   unstage: Unstage hunk
   discard: Discard hunk
 diff:
+  ws_trim: "Trim whitespace at line ends"
+  ws_keep: "Do not ignore whitespace"
+  ws_ignore: "Ignore whitespace"
+  ws_blank: "Ignore whitespace and empty lines"
+  unified: "Unified"
+  side: "Side by side"
+  prev: "Previous change (Shift+F7)"
+  next: "Next change (F7)"
   empty: No differences.
   binary: Binary file.
 log:
@@ -174,6 +195,14 @@ console:
   clear: Clear
   empty: Nothing run yet.
 dialog:
+  reword_text: "New message for %{hash}. The commits after it are rewritten."
+  reword_button: "Save"
+  reword: "Edit commit message"
+  message: "Message"
+  go_to_text: "A hash, branch or tag:"
+  go_to_none: "No commit, branch or tag named “%{what}”."
+  go_to: "Go to commit"
+  go: "Go"
   ok: OK
   cancel: Cancel
   create: Create
@@ -205,6 +234,9 @@ dialog:
   clone_button: Clone
   cloning: Cloning…
 confirm:
+  drop_commit_title: "Drop commit?"
+  drop_commit_text: "Remove commit %{hash} from the history of the current branch? The commits after it are rewritten."
+  drop_commit: "Drop"
   get_file_title: Replace your changes?
   get_file_text: "%{path} has uncommitted changes. Replace them with this version?"
   replace: Replace
@@ -264,6 +296,10 @@ blame:
   close: Close
   not_committed: Not committed yet
 op:
+  rewrite: "Interactive rebase"
+  reword: "Reword %{hash}"
+  push_up_to: "Push up to %{hash}"
+  drop_commit: "Drop %{hash}"
   resolve_file: "Resolve %{path}"
   get_file: "Get %{path}"
   fetch: Fetch
@@ -297,7 +333,40 @@ op:
 notice:
   done: "%{what}: done"
 error:
+  detached_push: "Pushing needs a branch: HEAD is detached."
   title: WGit
   not_repo: "%{path} is not in a Git repository."
   not_repo_init: "%{path} is not in a Git repository. To make it one, use File › New repository…"
   no_remote: This repository has no remote to push to.
+
+compare:
+  title_file: "Compare %{path} at %{from} with the local file"
+  title_worktree: "Compare %{from} with the working tree"
+  title: "Compare %{from} with %{to}"
+  same: "No file differs."
+  pick: "Select a file to see how it differs."
+  open_commit: "Show in History"
+  only_in: "Only in %{name} (%{n})"
+  none: "None"
+  files: "Files that differ (%{n})"
+rebase:
+  title: "Interactive rebase"
+  start: "Start rebasing"
+  squash_hint: "Squash: melded into the commit below, the messages combined."
+  squash: "Squash"
+  reword: "Reword"
+  pick_hint: "Pick: the commit is kept as it is."
+  pick: "Pick"
+  nothing: "No commits to rebase."
+  not_on_branch: "This commit is not in the history of the current branch."
+  new_message: "New message:"
+  help: "Newest at the top. Keys: P pick, R reword, E edit, S squash, F fixup, D drop; Alt+↑/↓ or drag to reorder."
+  has_merges: "The commits from here include merge commits, which interactive rebase cannot keep."
+  fixup_hint: "Fixup: melded into the commit below, keeping that one’s message."
+  fixup: "Fixup"
+  first_squash: "The oldest commit has nothing below it to squash into."
+  empty_message: "A reworded commit needs a message."
+  edit_hint: "Stop to edit: the rebase stops after this commit so you can amend it, then Continue."
+  edit: "Stop to edit"
+  drop_hint: "Drop: the commit is left out."
+  drop: "Drop"

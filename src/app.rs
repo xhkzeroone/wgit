@@ -76,6 +76,8 @@ enum PromptKind {
     NewTag { at: String },
     Stash,
     StashBranch(usize),
+    Reword(String),
+    GoTo,
 }
 
 struct Prompt {
@@ -111,6 +113,7 @@ enum Dialog {
         title: String,
         text: String,
     },
+    Rebase(crate::rebase_dlg::RebaseDlg),
 }
 
 pub struct App {
@@ -551,6 +554,69 @@ impl App {
                     tr!("dialog.create"),
                 );
             }
+            UiAct::Reword(hash) => {
+                let Some(r) = self.active_repo() else { return };
+                let msg =
+                    git::git(&r.root, &["log", "-1", "--format=%B", &hash]).unwrap_or_default();
+                self.dialog = Some(Dialog::Prompt(Prompt {
+                    tab,
+                    kind: PromptKind::Reword(hash.clone()),
+                    title: tr!("dialog.reword"),
+                    text: tr!("dialog.reword_text", hash = ops::short(&hash)),
+                    value: None,
+                    value2: Some((tr!("dialog.message"), msg.trim_end().to_owned())),
+                    check: None,
+                    yes: tr!("dialog.reword_button"),
+                    focus: true,
+                }));
+            }
+            UiAct::Fixup { hash, squash } => {
+                let Some(r) = self.active_repo() else { return };
+                let subject =
+                    git::git(&r.root, &["log", "-1", "--format=%s", &hash]).unwrap_or_default();
+                let kind = if squash { "squash" } else { "fixup" };
+                r.message = format!("{kind}! {}", subject.trim());
+                views::set_view(r, View::Changes);
+                ctx.memory_mut(|m| m.request_focus(views::message_id()));
+            }
+            UiAct::RebaseFrom(hash) => {
+                let Some(r) = self.active_repo() else { return };
+                match crate::rewrite::plan(&r.root, &hash) {
+                    Ok((base, entries)) => {
+                        self.dialog = Some(Dialog::Rebase(crate::rebase_dlg::RebaseDlg::new(
+                            tab, base, entries,
+                        )))
+                    }
+                    Err(e) => {
+                        self.dialog = Some(Dialog::Message {
+                            title: tr!("rebase.title"),
+                            text: e,
+                        })
+                    }
+                }
+            }
+            UiAct::GoTo(h) => self.go_to(h),
+            UiAct::GoToPrompt => {
+                self.dialog = prompt(
+                    PromptKind::GoTo,
+                    tr!("dialog.go_to"),
+                    tr!("dialog.go_to_text"),
+                    Some(String::new()),
+                    None,
+                    tr!("dialog.go"),
+                );
+            }
+            UiAct::Compare { from, to, path } => {
+                if let Some(r) = self.active_repo() {
+                    // "HEAD" reads better as the branch it is on
+                    let head = r.refs.local().find(|b| b.head).map(|b| b.name.clone());
+                    let from = match (from.as_str(), head) {
+                        ("HEAD", Some(h)) => h,
+                        _ => from,
+                    };
+                    r.open_compare(from, to, path);
+                }
+            }
             UiAct::Open(p) => open_external(&p),
             UiAct::ShowInFolder(p) => show_in_folder(&p),
             UiAct::FileHistory(p) => {
@@ -575,6 +641,18 @@ impl App {
         }
     }
 
+    /// Select a commit in History of the active repository and bring it into view.
+    fn go_to(&mut self, hash: String) {
+        if let Some(r) = self.active_repo() {
+            r.compare = None;
+            r.blame = None;
+            views::set_view(r, View::History);
+            r.sel_commit2 = None;
+            r.select_commit(&hash);
+            r.scroll_to_commit = Some(hash);
+        }
+    }
+
     fn finish_prompt(&mut self, p: Prompt) {
         let v = p.value.clone().unwrap_or_default().trim().to_owned();
         let check = p.check.as_ref().is_some_and(|c| c.1);
@@ -596,6 +674,34 @@ impl App {
                 untracked: check,
             },
             PromptKind::StashBranch(index) => GitAct::StashBranch { index, name: v },
+            PromptKind::Reword(hash) => {
+                let message = p.value2.map(|x| x.1).unwrap_or_default();
+                if message.trim().is_empty() {
+                    return;
+                }
+                GitAct::RewriteOne {
+                    hash,
+                    action: crate::rewrite::Action::Reword,
+                    message: Some(message),
+                }
+            }
+            PromptKind::GoTo => {
+                let tab = p.tab.clone();
+                let Some(r) = self.repo_by_id(&tab) else {
+                    return;
+                };
+                let spec = format!("{v}^{{commit}}");
+                match git::git(&r.root, &["rev-parse", "--verify", "-q", &spec]) {
+                    Ok(h) => self.go_to(h.trim().to_owned()),
+                    Err(_) => {
+                        self.dialog = Some(Dialog::Message {
+                            title: tr!("dialog.go_to"),
+                            text: tr!("dialog.go_to_none", what = v),
+                        })
+                    }
+                }
+                return;
+            }
         };
         if let Some(r) = self.repo_by_id(&p.tab) {
             ops::run(r, act);
@@ -1073,6 +1179,7 @@ impl App {
                 k(Modifiers::NONE, Key::F5, Act::Refresh);
                 k(c, Key::K, Act::FocusCommit);
                 k(Modifiers::COMMAND | Modifiers::ALT, Key::T, Act::Terminal);
+                k(c, Key::G, Act::Ui(UiAct::GoToPrompt));
                 k(
                     cs,
                     Key::K,
@@ -1233,6 +1340,30 @@ impl App {
         }
         let Some(d) = self.dialog.take() else { return };
         match d {
+            Dialog::Rebase(mut d) => {
+                let mut res = crate::rebase_dlg::RebaseOut::Nothing;
+                let open = w11ui::chrome::dialog_window(
+                    ctx,
+                    "rebase",
+                    &tr!("rebase.title"),
+                    [760.0, 520.0],
+                    |ui| {
+                        res = d.ui(ui);
+                    },
+                );
+                match res {
+                    crate::rebase_dlg::RebaseOut::Start(base, entries) => {
+                        if let Some(r) = self.repo_by_id(&d.tab) {
+                            ops::run(r, GitAct::Rewrite { base, entries });
+                        }
+                    }
+                    crate::rebase_dlg::RebaseOut::Cancel => {}
+                    crate::rebase_dlg::RebaseOut::Nothing if open => {
+                        self.dialog = Some(Dialog::Rebase(d))
+                    }
+                    crate::rebase_dlg::RebaseOut::Nothing => {}
+                }
+            }
             Dialog::Message { title, text } => {
                 let mut ok = false;
                 let open =
@@ -1323,11 +1454,19 @@ impl App {
                     if let Some((label, v)) = &mut p.value2 {
                         ui.add_space(4.0);
                         ui.label(label.as_str());
-                        ui.add(
+                        let r = ui.add(
                             egui::TextEdit::multiline(v)
                                 .desired_rows(2)
                                 .desired_width(f32::INFINITY),
                         );
+                        // a message alone (rewording): it takes the focus, Ctrl+Enter saves
+                        if p.value.is_none() {
+                            if std::mem::take(&mut p.focus) {
+                                r.request_focus();
+                            }
+                            enter |= ui
+                                .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
+                        }
                     }
                     if let Some((label, c)) = &mut p.check {
                         ui.checkbox(c, label.as_str());

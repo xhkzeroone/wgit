@@ -82,6 +82,19 @@ pub enum GitAct {
         pop: bool,
     },
     StashDrop(usize),
+    /// Interactive rebase with this plan (oldest first) onto `base` (`None` = from the root).
+    Rewrite {
+        base: Option<String>,
+        entries: Vec<crate::rewrite::Entry>,
+    },
+    /// One change to one commit: reword (with `message`) or drop.
+    RewriteOne {
+        hash: String,
+        action: crate::rewrite::Action,
+        message: Option<String>,
+    },
+    /// Push the current branch's commits up to `hash` (included) to its upstream.
+    PushUpTo(String),
     /// Write the merge editor's result to `path` and mark it resolved.
     WriteResolved {
         path: String,
@@ -156,6 +169,15 @@ impl GitAct {
                 tr!("confirm.get_file_text", path = path),
                 tr!("confirm.replace"),
             ),
+            GitAct::RewriteOne {
+                hash,
+                action: crate::rewrite::Action::Drop,
+                ..
+            } => (
+                tr!("confirm.drop_commit_title"),
+                tr!("confirm.drop_commit_text", hash = short(hash)),
+                tr!("confirm.drop_commit"),
+            ),
             GitAct::StashDrop(i) => (
                 tr!("confirm.drop_title"),
                 tr!("confirm.drop_text", n = i),
@@ -173,6 +195,12 @@ impl GitAct {
     /// Label for the busy indicator and the "done" notice.
     pub fn label(&self) -> String {
         match self {
+            GitAct::Rewrite { .. } => tr!("op.rewrite"),
+            GitAct::RewriteOne { hash, action, .. } => match action {
+                crate::rewrite::Action::Drop => tr!("op.drop_commit", hash = short(hash)),
+                _ => tr!("op.reword", hash = short(hash)),
+            },
+            GitAct::PushUpTo(h) => tr!("op.push_up_to", hash = short(h)),
             GitAct::WriteResolved { path, .. } => tr!("op.resolve_file", path = path),
             GitAct::GetFile { path, .. } => tr!("op.get_file", path = path),
             GitAct::Fetch => tr!("op.fetch"),
@@ -518,6 +546,44 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
                 std::fs::write(r.root.join(&path), text).map_err(|e| e.to_string())?;
                 r.git(&["add", "--", &path])
             })
+        }
+        GitAct::Rewrite { base, entries } => {
+            let gd = tab.git_dir.clone();
+            tab.op(label, After::Nothing, move |r| {
+                crate::rewrite::run(r, &gd, base.as_deref(), &entries)
+            })
+        }
+        GitAct::RewriteOne {
+            hash,
+            action,
+            message,
+        } => {
+            let gd = tab.git_dir.clone();
+            tab.op(label, After::Nothing, move |r| {
+                let (base, entries) = crate::rewrite::single(&r.root, &hash, action, message)?;
+                crate::rewrite::run(r, &gd, base.as_deref(), &entries)
+            })
+        }
+        GitAct::PushUpTo(h) => {
+            let Some(st) = &tab.status else { return };
+            let (Some(branch), up) = (st.branch.clone(), st.upstream.clone()) else {
+                tab.error = Some(tr!("error.detached_push"));
+                return;
+            };
+            let remotes = tab.refs.remotes.clone();
+            let (remote, dst) = match up.as_deref().and_then(|u| {
+                remotes
+                    .iter()
+                    .find(|r| u.starts_with(&format!("{r}/")))
+                    .map(|r| (r.clone(), u[r.len() + 1..].to_owned()))
+            }) {
+                Some(x) => x,
+                None => ("origin".to_owned(), branch),
+            };
+            tab.git_op(
+                label,
+                vec!["push".into(), remote, format!("{h}:refs/heads/{dst}")],
+            )
         }
         GitAct::StashDrop(i) => tab.git_op(
             label,

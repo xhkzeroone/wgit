@@ -29,6 +29,13 @@ pub enum DiffKey {
         orig: Option<String>,
     },
     Stash(usize),
+    /// `path` between two revisions (`to` None = the working tree).
+    Range {
+        from: String,
+        to: Option<String>,
+        path: String,
+        orig: Option<String>,
+    },
 }
 
 /// What to do once an operation succeeded.
@@ -54,6 +61,7 @@ enum Msg {
     Identity(String),
     LastMessage(String),
     Blame(Result<crate::blame::Blame, String>),
+    Compare(Result<crate::compare::Compare, String>),
     Merge(String, Result<crate::merge::Merge, String>),
 }
 
@@ -66,6 +74,11 @@ pub struct Runner {
 impl Runner {
     pub fn git(&mut self, args: &[&str]) -> Result<String, String> {
         self.git_in(args, None)
+    }
+    pub fn git_env(&mut self, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+        let (r, ran) = git::op_env(&self.root, args, None, env);
+        self.ran.push(ran);
+        r
     }
     pub fn git_in(&mut self, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
         let (r, ran) = git::op(&self.root, args, input);
@@ -102,6 +115,14 @@ pub struct RepoTab {
     pub log_filter: String,
     /// History of one file only.
     pub log_path: Option<String>,
+    /// Second commit picked with Ctrl+click, for Compare versions.
+    pub sel_commit2: Option<String>,
+    /// Comparing two revisions, shown over the current view; the file to pick once loaded.
+    pub compare: Option<crate::compare::Compare>,
+    pub compare_loading: bool,
+    compare_path: Option<String>,
+    /// Commit to bring into view in the history list.
+    pub scroll_to_commit: Option<String>,
     /// Blame shown over the current view, or being loaded.
     pub blame: Option<crate::blame::Blame>,
     pub blame_loading: bool,
@@ -173,6 +194,11 @@ impl RepoTab {
             sel_stash: None,
             merge: None,
             log_path: None,
+            sel_commit2: None,
+            compare: None,
+            compare_loading: false,
+            compare_path: None,
+            scroll_to_commit: None,
             blame: None,
             blame_loading: false,
             merge_loading: None,
@@ -276,6 +302,12 @@ impl RepoTab {
                     git::commit_file_diff(&root, hash, path, orig.as_deref())
                 }
                 DiffKey::Stash(i) => git::stash_diff(&root, *i),
+                DiffKey::Range {
+                    from,
+                    to,
+                    path,
+                    orig,
+                } => git::range_diff(&root, from, to.as_deref(), path, orig.as_deref()),
             };
             Msg::Diff(key, r)
         });
@@ -300,6 +332,39 @@ impl RepoTab {
             self.log_branch = None;
             self.load_log();
         }
+    }
+
+    /// Compare `from` with `to` (`None` = the working tree); `path` = the file to show first.
+    pub fn open_compare(&mut self, from: String, to: Option<String>, path: Option<String>) {
+        let root = self.root.clone();
+        self.blame = None;
+        self.compare = None;
+        self.compare_loading = true;
+        self.compare_path = path.clone();
+        self.diff = None;
+        self.diff_key = None;
+        self.spawn(move || {
+            Msg::Compare(crate::compare::load(
+                &root,
+                &from,
+                to.as_deref(),
+                path.as_deref(),
+            ))
+        });
+    }
+
+    /// Show the diff of the `i`th file of the comparison.
+    pub fn compare_file(&mut self, i: usize) {
+        let Some(c) = &mut self.compare else { return };
+        let Some(f) = c.files.get(i) else { return };
+        c.sel = Some(i);
+        let k = DiffKey::Range {
+            from: c.from.clone(),
+            to: c.to.clone(),
+            path: f.path.clone(),
+            orig: f.orig.clone(),
+        };
+        self.show_diff(k);
     }
 
     /// Blame of `path` in the working tree (`rev` = None) or at a commit.
@@ -424,6 +489,25 @@ impl RepoTab {
                         self.log_loading = false;
                         match r {
                             Ok(v) => {
+                                // a selected commit that a rewrite took away is gone
+                                let gone = |h: &Option<String>, old: &[git::Commit]| {
+                                    h.as_ref().is_some_and(|h| {
+                                        old.iter().any(|c| &c.hash == h)
+                                            && !v.iter().any(|c| &c.hash == h)
+                                    })
+                                };
+                                if gone(&self.sel_commit2, &self.log) {
+                                    self.sel_commit2 = None;
+                                }
+                                if gone(&self.sel_commit, &self.log) {
+                                    self.sel_commit = None;
+                                    self.detail = None;
+                                    self.sel_change = None;
+                                    if matches!(self.diff_key, Some(DiffKey::Commit { .. })) {
+                                        self.diff = None;
+                                        self.diff_key = None;
+                                    }
+                                }
                                 self.graph = graph::layout(&v);
                                 self.log = v;
                             }
@@ -509,6 +593,26 @@ impl RepoTab {
                         self.merge_loading = None;
                         match m {
                             Ok(m) => self.merge = Some(m),
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                }
+                Msg::Compare(c) => {
+                    if self.compare_loading {
+                        self.compare_loading = false;
+                        match c {
+                            Ok(c) => {
+                                let pick = self.compare_path.take().and_then(|p| {
+                                    c.files
+                                        .iter()
+                                        .position(|f| f.path == p || f.orig.as_ref() == Some(&p))
+                                });
+                                let only = pick.is_none() && c.files.len() == 1;
+                                self.compare = Some(c);
+                                if let Some(i) = pick.or(only.then_some(0)) {
+                                    self.compare_file(i);
+                                }
+                            }
                             Err(e) => self.error = Some(e),
                         }
                     }

@@ -19,6 +19,19 @@ welcome:
   open_here: Mở
   forget: Xoá khỏi danh sách này
 menu:
+  squash_into: "Squash vào…"
+  reword: "Sửa message của commit…"
+  rebase_from: "Interactive rebase từ đây…"
+  push_up_to: "Push tới commit này"
+  go_to: "Tới hash, nhánh hoặc tag…"
+  go_parent: "Tới commit cha"
+  go_child: "Tới commit con"
+  fixup: "Fixup…"
+  drop_commit: "Bỏ commit"
+  diff_worktree: "Xem diff với bản đang làm việc"
+  compare_versions: "So sánh hai phiên bản"
+  compare_local: "So sánh với bản hiện tại"
+  compare_current: "So sánh với nhánh hiện tại"
   file: _Tệp
   git: _Git
   view: _Xem
@@ -145,6 +158,14 @@ hunk:
   unstage: Bỏ stage đoạn
   discard: Huỷ đoạn
 diff:
+  ws_trim: "Bỏ khoảng trắng cuối dòng"
+  ws_keep: "Không bỏ qua khoảng trắng"
+  ws_ignore: "Bỏ qua khoảng trắng"
+  ws_blank: "Bỏ qua khoảng trắng và dòng trống"
+  unified: "Gộp"
+  side: "Song song"
+  prev: "Chỗ thay đổi trước (Shift+F7)"
+  next: "Chỗ thay đổi sau (F7)"
   empty: Không có khác biệt.
   binary: Tệp nhị phân.
 log:
@@ -174,6 +195,14 @@ console:
   clear: Xoá
   empty: Chưa chạy lệnh nào.
 dialog:
+  reword_text: "Message mới cho %{hash}. Các commit sau nó sẽ được viết lại."
+  reword_button: "Lưu"
+  reword: "Sửa message của commit"
+  message: "Message"
+  go_to_text: "Hash, nhánh hoặc tag:"
+  go_to_none: "Không có commit, nhánh hay tag nào tên “%{what}”."
+  go_to: "Đi tới commit"
+  go: "Đi tới"
   ok: OK
   cancel: Huỷ
   create: Tạo
@@ -205,6 +234,9 @@ dialog:
   clone_button: Clone
   cloning: Đang clone…
 confirm:
+  drop_commit_title: "Bỏ commit?"
+  drop_commit_text: "Bỏ commit %{hash} khỏi lịch sử của nhánh hiện tại? Các commit sau nó sẽ được viết lại."
+  drop_commit: "Bỏ commit"
   get_file_title: Ghi đè thay đổi của bạn?
   get_file_text: "%{path} đang có thay đổi chưa commit. Thay bằng phiên bản này?"
   replace: Ghi đè
@@ -264,6 +296,10 @@ blame:
   close: Đóng
   not_committed: Chưa commit
 op:
+  rewrite: "Interactive rebase"
+  reword: "Sửa message %{hash}"
+  push_up_to: "Push tới %{hash}"
+  drop_commit: "Bỏ %{hash}"
   resolve_file: "Giải quyết %{path}"
   get_file: "Lấy %{path}"
   fetch: Fetch
@@ -297,7 +333,40 @@ op:
 notice:
   done: "%{what}: xong"
 error:
+  detached_push: "Cần đang ở một nhánh để push: HEAD đang tách rời."
   title: WGit
   not_repo: "%{path} không nằm trong repository Git nào."
   not_repo_init: "%{path} không nằm trong repository Git nào. Muốn tạo repository ở đó, dùng Tệp › Repository mới…"
   no_remote: Repository này chưa có remote để push.
+
+compare:
+  title_file: "So sánh %{path} ở %{from} với tệp hiện tại"
+  title_worktree: "So sánh %{from} với bản đang làm việc"
+  title: "So sánh %{from} với %{to}"
+  same: "Không có tệp nào khác nhau."
+  pick: "Chọn một tệp để xem khác nhau thế nào."
+  open_commit: "Xem trong History"
+  only_in: "Chỉ có ở %{name} (%{n})"
+  none: "Không có"
+  files: "Các tệp khác nhau (%{n})"
+rebase:
+  title: "Interactive rebase"
+  start: "Bắt đầu rebase"
+  squash_hint: "Squash: gộp vào commit bên dưới, ghép cả message."
+  squash: "Squash"
+  reword: "Reword"
+  pick_hint: "Pick: giữ nguyên commit."
+  pick: "Pick"
+  nothing: "Không có commit nào để rebase."
+  not_on_branch: "Commit này không nằm trong lịch sử của nhánh hiện tại."
+  new_message: "Message mới:"
+  help: "Mới nhất ở trên cùng. Phím: P pick, R reword, E edit, S squash, F fixup, D drop; Alt+↑/↓ hoặc kéo thả để đổi thứ tự."
+  has_merges: "Các commit từ đây có merge commit, interactive rebase không giữ được."
+  fixup_hint: "Fixup: gộp vào commit bên dưới, giữ message của commit đó."
+  fixup: "Fixup"
+  first_squash: "Commit cũ nhất không có commit nào bên dưới để squash vào."
+  empty_message: "Commit được sửa message cần có message."
+  edit_hint: "Dừng để sửa: rebase dừng sau commit này để bạn amend, rồi bấm Continue."
+  edit: "Dừng để sửa"
+  drop_hint: "Bỏ: commit không được giữ lại."
+  drop: "Bỏ"
