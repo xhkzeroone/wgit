@@ -63,8 +63,8 @@ Console, Worktrees) or the Terminal at the bottom and a status bar; every divide
   save it or copy it to the clipboard; apply a patch from a file or the clipboard to the working
   tree, the index, or as commits (`git am`), checked first, with Git's message when it does not
   apply.
-- **Worktrees**: list, add (new branch, existing branch or detached; the folder chosen with
-  `kdialog`), open in a new tab, remove, prune. **Remotes**: list, add, remove, rename, change URL.
+- **Worktrees**: list, add (new branch, existing branch or detached; the folder chosen in
+  the file dialog), open in a new tab, remove, prune. **Remotes**: list, add, remove, rename, change URL.
 - **Open on the web**: the repository, a commit, a branch or a file on GitHub, GitLab,
   Gitea / Codeberg or Bitbucket, the address worked out from the remote; hidden when it cannot be.
 - **Stashes**: stash (with untracked files), apply, pop, drop, branch from a stash; the files of
@@ -78,7 +78,8 @@ Console, Worktrees) or the Terminal at the bottom and a status bar; every divide
   window buttons, English and Vietnamese.
 
 Git runs as the `git` command, on worker threads. Passwords and passphrases are asked by
-`ksshaskpass` when it is installed. Folder dialogs use `kdialog`.
+`ksshaskpass` when it is installed. File and folder dialogs go through xdg-desktop-portal, so they are the desktop's own
+(w11ui's dialog when there is no portal).
 
 ## Install
 

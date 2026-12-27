@@ -102,7 +102,7 @@ enum Pick {
     WorktreeDir,
 }
 
-/// What kdialog asks for.
+/// What the file dialog asks for.
 enum PickMode {
     Dir,
     File,
@@ -180,7 +180,11 @@ pub struct App {
     pending: Vec<Act>,
     dialog: Option<Dialog>,
     about: bool,
-    picker: Option<(Receiver<Option<PathBuf>>, Pick)>,
+    picker: Option<(w11ui::filechooser::Pending, Pick)>,
+    /// For opening file dialogs outside `ui()`.
+    egui_ctx: egui::Context,
+    /// Main window, for opening file dialogs as its child.
+    window: Option<w11ui::filechooser::WindowRef>,
     job: Option<(Receiver<Result<String, String>>, Job)>,
     saved: Option<WindowTabs>,
     recent: Vec<String>,
@@ -216,6 +220,8 @@ impl App {
             dialog: None,
             about: false,
             picker: None,
+            egui_ctx: ctx.clone(),
+            window: None,
             job: None,
             saved: None,
             recent: session::recent(),
@@ -367,32 +373,23 @@ impl App {
         self.pick(title, PickMode::Dir, None, pick);
     }
 
-    /// Ask kdialog for a folder or file, off the UI thread; `poll_picker` takes the answer.
+    /// Ask for a folder or file through `w11ui::filechooser` (the desktop's dialog over
+    /// xdg-desktop-portal, w11ui's own without a portal); `poll_picker` takes the answer.
     fn pick(&mut self, title: &str, mode: PickMode, start: Option<PathBuf>, pick: Pick) {
-        let (tx, rx) = channel();
-        let title = title.to_owned();
+        use w11ui::filechooser::FileChooser;
         let start = start.unwrap_or_else(|| {
             self.active_repo()
                 .map(|r| r.path().to_path_buf())
                 .unwrap_or_else(home)
         });
-        std::thread::spawn(move || {
-            let mut c = std::process::Command::new("kdialog");
-            c.arg("--title").arg(&title);
-            match mode {
-                PickMode::Dir => c.arg("--getexistingdirectory").arg(&start),
-                PickMode::File => c.arg("--getopenfilename").arg(&start),
-                PickMode::Save(name) => c.arg("--getsavefilename").arg(start.join(name)),
-            };
-            let out = c.output();
-            let p = out
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-                .filter(|p| !p.as_os_str().is_empty());
-            let _ = tx.send(p);
-        });
-        self.picker = Some((rx, pick));
+        let fc = match mode {
+            PickMode::Dir => FileChooser::folder().directory(&start),
+            PickMode::File if start.is_file() => FileChooser::open().path(&start),
+            PickMode::File => FileChooser::open().directory(&start),
+            PickMode::Save(name) => FileChooser::save().path(&start.join(name)),
+        };
+        let fc = fc.title(title).remember("wgit");
+        self.picker = Some((fc.spawn(&self.egui_ctx, self.window), pick));
     }
 
     fn start_job(&mut self, job: Job, f: impl FnOnce() -> Result<String, String> + Send + 'static) {
@@ -501,21 +498,19 @@ impl App {
     }
 
     fn poll_picker(&mut self, ctx: &egui::Context) {
-        let Some((rx, _)) = &self.picker else {
+        let Some((dlg, _)) = &mut self.picker else {
             return;
         };
-        let r = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(200));
-                return;
-            }
-            Err(_) => None,
-        };
+        let Some(out) = dlg.poll(ctx) else { return };
         let Some((_, pick)) = self.picker.take() else {
             return;
         };
-        let Some(p) = r else { return };
+        let w11ui::filechooser::Outcome::Accepted(sel) = out else {
+            return;
+        };
+        let Some(p) = sel.paths.into_iter().next() else {
+            return;
+        };
         match pick {
             Pick::Open => {
                 if git::toplevel(&p).is_none() {
@@ -2558,6 +2553,7 @@ impl eframe::App for App {
         if focused {
             ctx.request_repaint_after(Duration::from_secs(5));
         }
+        self.window = w11ui::filechooser::WindowRef::from_frame(frame);
         self.poll_picker(&ctx);
         self.poll_job(&ctx);
         self.handle_dnd(&ctx);
