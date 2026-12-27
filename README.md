@@ -91,7 +91,10 @@ cd wgit
 `install.sh` builds a release binary and installs it for the current user only:
 `~/.local/bin/wgit`, a `.desktop` file and the icon.
 
-Usage: `wgit [--new-window] [FOLDER…]`.
+Usage: `wgit [--new-window] [FOLDER…]`. Each FOLDER opens the repository that contains it as a
+tab. With a WGit window open, `wgit FOLDER…` (from a terminal: `wgit .`) opens the tabs in the
+window used last; a repository already open there only gets its tab shown. Without FOLDERs it
+opens a new window (reopening the last session), and `--new-window` always opens one.
 
 ## License
 

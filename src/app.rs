@@ -168,6 +168,8 @@ enum Dialog {
 }
 
 pub struct App {
+    /// receives the folders of a later `wgit FOLDER…`
+    instance: Option<w11ui::instance::Instance>,
     tabs: Vec<Tab>,
     active: usize,
     next_id: u64,
@@ -194,7 +196,15 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>, restore: bool) -> Self {
         let ctx = &cc.egui_ctx;
         w11ui::style::install(ctx, &w11ui::style::Options::default());
+        let instance = match w11ui::instance::Instance::listen(crate::APP_ID, ctx) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                eprintln!("instance: {e}");
+                None
+            }
+        };
         let mut app = App {
+            instance,
             tabs: vec![],
             active: 0,
             next_id: 1,
@@ -2498,8 +2508,27 @@ impl eframe::App for App {
             self.pending.extend(m.poll());
         }
         w11ui::sysconf::poll(&ctx);
+
+        // folders from a later `wgit FOLDER…`: tabs here, window raised
+        let mut asked = vec![];
+        if let Some(inst) = &mut self.instance {
+            inst.set_focused(ctx.input(|i| i.focused));
+            asked = inst.poll();
+        }
+        if !asked.is_empty() {
+            for p in asked.into_iter().flatten() {
+                self.open_path(&ctx, Path::new(&p), true);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+
         if ctx.input(|i| i.viewport().close_requested()) {
             self.save_session();
+            // _exit skips Drop: take the socket away now
+            self.instance = None;
             // w11ui's Wayland helper threads (input method, drag and drop) share winit's
             // wl_display: when winit disconnects it on the way out they touch freed memory and
             // the process dies with SIGSEGV. Everything is saved: leave before that happens.

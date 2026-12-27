@@ -25,9 +25,12 @@ mod term;
 mod views;
 mod web;
 
+/// App id: Wayland app id, and the folder of the single-instance sockets.
+pub const APP_ID: &str = "wgit";
+
 fn usage() {
     println!(
-        "wgit {}\n\nUsage: wgit [--new-window] [FOLDER…]\n\n  FOLDER          open the Git repository that contains FOLDER (one tab each)\n  --new-window    start with an empty window instead of reopening the last session",
+        "wgit {}\n\nUsage: wgit [--new-window] [FOLDER…]\n\n  FOLDER          open the Git repository that contains FOLDER (one tab each); with a\n                  window open, the tabs open in the window used last\n  --new-window    open a window of its own, empty unless FOLDERs are given\n                  (without it and without FOLDERs: reopen the last session)",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -46,15 +49,28 @@ fn main() -> eframe::Result {
                 println!("wgit {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            _ => paths.push(std::path::PathBuf::from(a)),
+            _ => {
+                let p = std::path::PathBuf::from(a);
+                paths.push(std::path::absolute(&p).unwrap_or(p));
+            }
+        }
+    }
+    // a window is open: the repositories open as tabs there (the window used last)
+    if restore && !paths.is_empty() {
+        let list: Vec<String> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if w11ui::instance::forward(APP_ID, &list) {
+            return Ok(());
         }
     }
     let lang = w11ui::i18n::detect(&["en", "vi"]);
     w11ui::i18n::set(&lang);
-    let mut opts = w11ui::chrome::native_options("WGit", "wgit", [1200.0, 760.0]);
+    let mut opts = w11ui::chrome::native_options("WGit", APP_ID, [1200.0, 760.0]);
     opts.viewport = opts.viewport.with_min_inner_size([640.0, 400.0]);
     eframe::run_native(
-        "wgit",
+        APP_ID,
         opts,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, paths, restore)))),
     )
