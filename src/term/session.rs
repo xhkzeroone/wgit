@@ -250,6 +250,11 @@ impl Session {
         self.pty.resize(ws);
     }
 
+    /// A password is being typed: the input method is told (no suggestions, nothing learnt).
+    pub fn password_input(&self) -> bool {
+        self.pty.password_input()
+    }
+
     pub fn set_scheme(&self, s: &Scheme) {
         *self.shared.scheme.lock().unwrap() = s.clone();
     }

@@ -508,8 +508,13 @@ impl Panel {
                 self.ime_hold = None;
             }
         }
+        let purpose = if t.s.password_input() {
+            egui::IMEPurpose::Password
+        } else {
+            egui::IMEPurpose::Terminal
+        };
         let out = egui::output::IMEOutput {
-            purpose: egui::IMEPurpose::Terminal,
+            purpose,
             rect: self.area.unwrap_or(r),
             cursor_rect: r,
             should_interrupt_composition: false,

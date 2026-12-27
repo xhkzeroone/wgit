@@ -180,6 +180,17 @@ impl Pty {
         unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &ws) };
     }
 
+    /// The program in the terminal reads a password: what is typed is not echoed but still
+    /// read line by line (sudo, ssh, passwd, `read -s`). Editors and shells turn off both.
+    pub fn password_input(&self) -> bool {
+        // SAFETY: tcgetattr fills a plain struct; the master shares the terminal's settings.
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(self.master.as_raw_fd(), &mut t) } != 0 {
+            return false;
+        }
+        t.c_lflag & libc::ECHO == 0 && t.c_lflag & libc::ICANON != 0
+    }
+
     /// Hang up the shell (closing the tab).
     pub fn hangup(&self) {
         unsafe { libc::kill(self.pid, libc::SIGHUP) };
@@ -229,4 +240,39 @@ pub fn reap_orphans() {
 
 pub fn has_orphans() -> bool {
     !ORPHANS.lock().unwrap().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn after(script: &str) -> bool {
+        let cmd = Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            login: false,
+            cwd: None,
+        };
+        let size = WinSize {
+            cols: 80,
+            rows: 24,
+            cell_w: 8,
+            cell_h: 16,
+        };
+        let p = Pty::spawn(&cmd, size, &[]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let v = p.password_input();
+        p.hangup();
+        v
+    }
+
+    #[test]
+    fn password_input_is_echo_off_line_mode() {
+        // sudo, ssh, read -s: no echo, lines
+        assert!(after("stty -echo; sleep 3"));
+        // editors, shell prompts: raw mode
+        assert!(!after("stty -echo -icanon; sleep 3"));
+        // an ordinary program
+        assert!(!after("sleep 3"));
+    }
 }
