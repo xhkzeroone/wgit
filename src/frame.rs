@@ -528,13 +528,15 @@ pub fn repo_ui(
     status_bar(ui, tab);
     stripe(ui, tab);
     let h = ui.available_height();
+    // the Commit window keeps room for its tree, message and buttons above the bottom window
+    let top = if tab.show_commit { 300.0 } else { 140.0 };
     let fill_c = ui.visuals().panel_fill;
     if tab.show_term {
         // in the Git window's place, with its height
         egui::Panel::bottom(("git_window", &tab.id))
             .resizable(true)
             .default_size((h * 0.4).max(220.0))
-            .size_range(120.0..=(h - 140.0).max(160.0))
+            .size_range(120.0..=(h - top).max(160.0))
             .frame(egui::Frame::new().fill(fill_c))
             .show_separator_line(true)
             .show(ui, |ui| {
@@ -555,7 +557,7 @@ pub fn repo_ui(
         egui::Panel::bottom(("git_window", &tab.id))
             .resizable(true)
             .default_size((h * 0.4).max(220.0))
-            .size_range(120.0..=(h - 140.0).max(160.0))
+            .size_range(120.0..=(h - top).max(160.0))
             .frame(egui::Frame::new().fill(fill_c))
             .show_separator_line(true)
             .show(ui, |ui| {

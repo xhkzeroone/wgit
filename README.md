@@ -6,16 +6,18 @@ A Windows 11 style Git client for Linux (KDE Plasma 6, Wayland first), written i
 Terminal on Windows 11. Inside a tab the layout and Git features follow
 [OpenGit](https://github.com/mhung59/opengit), that is IntelliJ's Git tooling: a stripe of tool
 window buttons, the Commit window on the left, diffs in the editor area, the Git window (Log,
-Console, Worktrees) at the bottom and a status bar; every divider can be dragged.
+Console, Worktrees) or the Terminal at the bottom and a status bar; every divider can be dragged.
 
-| Changes, side-by-side diff with changed words marked | History graph and commit details |
+| Commit window and a side-by-side diff with check boxes per block | Log: branches, graph, commit details and its diff |
 |---|---|
 | ![Changes with a side-by-side diff](docs/screenshots/changes.png) | ![History](docs/screenshots/history.png) |
-| Resolving a conflict in the merge editor | Interactive rebase |
-| ![Merge editor](docs/screenshots/merge.png) | ![Interactive rebase dialog](docs/screenshots/rebase.png) |
-| Comparing two branches | Blame |
+| Resolving a conflict in the merge editor | Files with conflicts |
+| ![Merge editor](docs/screenshots/merge.png) | ![Conflicts dialog](docs/screenshots/conflicts.png) |
+| Interactive rebase, `fixup!` commits placed after their target | Terminal (Alt+F12) in the Git window's place |
+| ![Interactive rebase dialog](docs/screenshots/rebase.png) | ![Terminal](docs/screenshots/terminal.png) |
+| Comparing a branch with the current one | Blame |
 | ![Compare main with a branch](docs/screenshots/compare.png) | ![Blame](docs/screenshots/blame.png) |
-| History filtered by file, choosing users | Commit menu: patches, open on GitHub, rewriting |
+| History filtered by users | Commit menu: patches, rewriting, reset |
 | ![History filters](docs/screenshots/filters.png) | ![Commit menu](docs/screenshots/commit-menu.png) |
 
 ## Features
@@ -38,7 +40,8 @@ Console, Worktrees) at the bottom and a status bar; every divider can be dragged
 - **Rewriting history**: edit a commit message, fixup or squash into a commit (the message is
   prepared, then commit), drop a commit, push all up to a commit, and **interactive rebase** from a
   commit: pick, reword, stop to edit, squash, fixup or drop each commit, reorder them by dragging
-  or with Alt+↑/↓ (keys P R E S F D set the action). A rebase that stops shows Continue / Abort.
+  or with Alt+↑/↓ (keys P R E S F D set the action); `fixup!` and `squash!` commits are placed
+  after their target. A rebase that stops shows Continue / Abort.
 - **Diffs**: unified or side by side (remembered), the changed part of a line marked, F7 /
   Shift+F7 to the next / previous change, whitespace: keep, trim at line ends, ignore, ignore
   with empty lines.
@@ -49,8 +52,9 @@ Console, Worktrees) at the bottom and a status bar; every divider can be dragged
   remote; ahead / behind counts.
 - Fetch, pull (merge or rebase), push (sets the upstream the first time), force push with
   lease, push tags.
-- Merge / rebase / cherry-pick in progress: conflicts, accept ours / theirs, mark resolved,
-  continue, skip, abort. The **merge editor** shows yours, the result and theirs side by side:
+- Merge / rebase / cherry-pick in progress: a banner, and the **Conflicts** dialog with the files
+  that have conflicts (accept yours, accept theirs, or merge); mark resolved, continue, skip
+  (an empty cherry-pick or revert is skipped), abort. The **merge editor** shows yours, the result and theirs side by side:
   take either side, both or the base for each conflict, or all of a side at once, edit the
   result, then apply.
 - **Files**: history of a file (following renames), blame at any commit, get the version of a
@@ -66,6 +70,9 @@ Console, Worktrees) at the bottom and a status bar; every divider can be dragged
 - **Stashes**: stash (with untracked files), apply, pop, drop, branch from a stash; the files of
   a stash and their diffs.
 - **Console**: every Git command WGit ran and its output.
+- **Terminal** (Alt+F12): your shell in tabs, started in the repository, in the Git window's
+  place (the terminal of [WTerminal](https://github.com/xhkzeroone/wterminal): colours, mouse,
+  links, selection, the input method, and a password flag for it while `sudo` or `ssh` asks).
 - Clone, open and create repositories; recent repositories on the start page.
 - Plasma Global Menu (a menu bar under the tabs when there is none), KDE accent colour and
   window buttons, English and Vietnamese.
