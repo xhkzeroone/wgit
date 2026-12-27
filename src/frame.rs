@@ -526,10 +526,32 @@ pub fn repo_ui(
     command_bar(ui, tab, out, tools);
     banners(ui, tab, out);
     status_bar(ui, tab);
-    stripe(ui, tab, out);
+    stripe(ui, tab);
     let h = ui.available_height();
     let fill_c = ui.visuals().panel_fill;
-    if tab.show_git {
+    if tab.show_term {
+        // in the Git window's place, with its height
+        egui::Panel::bottom(("git_window", &tab.id))
+            .resizable(true)
+            .default_size((h * 0.4).max(220.0))
+            .size_range(120.0..=(h - 140.0).max(160.0))
+            .frame(egui::Frame::new().fill(fill_c))
+            .show_separator_line(true)
+            .show(ui, |ui| {
+                fill(ui);
+                let root = tab.root.clone();
+                let o = tab.term.ui(ui, &root);
+                if o.hide {
+                    tab.show_term = false;
+                }
+                if let Some(c) = o.copy {
+                    ui.ctx().copy_text(c);
+                }
+                if let Some(u) = o.open_link {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+                }
+            });
+    } else if tab.show_git {
         egui::Panel::bottom(("git_window", &tab.id))
             .resizable(true)
             .default_size((h * 0.4).max(220.0))
@@ -559,7 +581,7 @@ pub fn repo_ui(
 }
 
 /// The tool window buttons: Commit at the top; Git and Terminal at the bottom.
-fn stripe(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
+fn stripe(ui: &mut Ui, tab: &mut RepoTab) {
     egui::Panel::left(("stripe", &tab.id))
         .exact_size(44.0)
         .resizable(false)
@@ -628,11 +650,18 @@ fn stripe(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             );
             if g.clicked() {
                 tab.show_git = !tab.show_git;
+                tab.show_term = false;
                 if tab.show_git && tab.git_tab == View::History && !tab.log_loaded {
                     tab.load_log();
                 }
             }
-            let (rt, t) = button(ui, r.max.y - 22.0, false, &tr!("bar.terminal"), "term");
+            let (rt, t) = button(
+                ui,
+                r.max.y - 22.0,
+                tab.show_term,
+                &format!("{} (Alt+F12)", tr!("tw.terminal")),
+                "term",
+            );
             icons::paint(
                 ui.painter(),
                 Rect::from_center_size(rt.center(), vec2(20.0, 20.0)),
@@ -640,7 +669,7 @@ fn stripe(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 fg,
             );
             if t.clicked() {
-                out.push(UiAct::Terminal(tab.root.clone()));
+                crate::views::toggle_terminal(tab);
             }
         });
 }

@@ -21,6 +21,7 @@ mod rebase_dlg;
 mod repo;
 mod rewrite;
 mod session;
+mod term;
 mod views;
 mod web;
 

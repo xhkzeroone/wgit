@@ -522,9 +522,16 @@ pub fn ws_flags() -> &'static [&'static str] {
     opts().ws.flags()
 }
 
-/// The bar above a diff: previous/next change, unified or side by side, whitespace.
-/// Returns true when the whitespace option changed (the diff must be read again).
-/// A 20×20 button of the diff toolbar (OpenGit's IconButton size="small").
+fn blue(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x5F, 0xA8, 0xF2)
+    } else {
+        Color32::from_rgb(0x1E, 0x6F, 0xC8)
+    }
+}
+
+/// A 28×28 button of the diff toolbar with a 20 icon, drawn like the app's other tool
+/// icons. `pressed` (the chosen view) gets a light blue ground and a blue icon.
 fn tbtn(
     ui: &mut Ui,
     tip: &str,
@@ -533,13 +540,10 @@ fn tbtn(
 ) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
     let dark = ui.visuals().dark_mode;
+    let b = blue(ui);
     if pressed {
-        let fill = if dark {
-            Color32::from_rgb(0x2e, 0x4d, 0x89)
-        } else {
-            Color32::from_rgb(0xd0, 0xdf, 0xfe)
-        };
-        ui.painter().rect_filled(rect, 4.0, fill);
+        ui.painter()
+            .rect_filled(rect, 4.0, b.gamma_multiply(if dark { 0.18 } else { 0.14 }));
     } else if r.hovered() {
         let h = if dark {
             Color32::from_white_alpha(23)
@@ -548,7 +552,11 @@ fn tbtn(
         };
         ui.painter().rect_filled(rect, 4.0, h);
     }
-    let c = ui.visuals().text_color().gamma_multiply(0.9);
+    let c = if pressed {
+        b
+    } else {
+        ui.visuals().text_color().gamma_multiply(0.9)
+    };
     paint(
         ui.painter(),
         egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)),
@@ -566,14 +574,65 @@ fn tsep(ui: &mut Ui) {
     );
 }
 
+/// Previous / next difference: a short arrow with a wide head.
 fn arrow(p: &egui::Painter, r: egui::Rect, c: Color32, up: bool) {
-    let s = egui::Stroke::new(1.3, c);
-    let (x, t, b) = (r.center().x, r.min.y + 1.5, r.max.y - 1.5);
-    let (tip, tail) = if up { (t, b) } else { (b, t) };
-    let d = if up { 4.5 } else { -4.5 };
+    let s = egui::Stroke::new(1.6, c);
+    let x = r.center().x;
+    let (t, b) = (r.min.y + 3.5, r.max.y - 3.5);
+    let (tip, tail, d) = if up { (t, b, 5.0) } else { (b, t, -5.0) };
     p.line_segment([egui::pos2(x, tip), egui::pos2(x, tail)], s);
-    p.line_segment([egui::pos2(x, tip), egui::pos2(x - 4.5, tip + d)], s);
-    p.line_segment([egui::pos2(x, tip), egui::pos2(x + 4.5, tip + d)], s);
+    p.add(egui::Shape::line(
+        vec![
+            egui::pos2(x - 5.0, tip + d),
+            egui::pos2(x, tip),
+            egui::pos2(x + 5.0, tip + d),
+        ],
+        s,
+    ));
+}
+
+/// Side by side or unified: a page frame with lines of text, in two columns or one.
+fn view_icon(p: &egui::Painter, r: egui::Rect, c: Color32, split: bool) {
+    let s = egui::Stroke::new(1.5, c);
+    let f = egui::Rect::from_center_size(r.center(), egui::vec2(17.0, 14.0));
+    p.rect_stroke(f, 2.5, s, egui::StrokeKind::Inside);
+    let text = egui::Stroke::new(1.3, c.gamma_multiply(0.8));
+    let ys = [f.min.y + 4.5, f.center().y, f.max.y - 4.5];
+    if split {
+        let x = f.center().x;
+        p.line_segment(
+            [egui::pos2(x, f.min.y + 1.0), egui::pos2(x, f.max.y - 1.0)],
+            s,
+        );
+        for (k, y) in ys.iter().enumerate() {
+            let short = if k == 1 { 1.5 } else { 0.0 };
+            p.line_segment(
+                [
+                    egui::pos2(f.min.x + 3.0, *y),
+                    egui::pos2(x - 2.5 - short, *y),
+                ],
+                text,
+            );
+            p.line_segment(
+                [
+                    egui::pos2(x + 2.5, *y),
+                    egui::pos2(f.max.x - 3.0 - short, *y),
+                ],
+                text,
+            );
+        }
+    } else {
+        for (k, y) in ys.iter().enumerate() {
+            let short = if k == 1 { 4.0 } else { 0.0 };
+            p.line_segment(
+                [
+                    egui::pos2(f.min.x + 3.0, *y),
+                    egui::pos2(f.max.x - 3.0 - short, *y),
+                ],
+                text,
+            );
+        }
+    }
 }
 
 /// The diff's toolbar, in OpenGit's order: previous / next difference | side-by-side /
@@ -591,11 +650,12 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
             ui.set_min_height(40.0);
             ui.add_space(6.0);
             ui.spacing_mut().item_spacing.x = 2.0;
+            let b = blue(ui);
             if tbtn(
                 ui,
                 &format!("{} (Shift+F7)", tr!("diff.prev")),
                 false,
-                |p, r, c| arrow(p, r, c, true),
+                |p, r, _| arrow(p, r, b, true),
             )
             .clicked()
             {
@@ -605,7 +665,7 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
                 ui,
                 &format!("{} (F7)", tr!("diff.next")),
                 false,
-                |p, r, c| arrow(p, r, c, false),
+                |p, r, _| arrow(p, r, b, false),
             )
             .clicked()
             {
@@ -613,31 +673,14 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
             }
             tsep(ui);
             if tbtn(ui, &tr!("diff.side"), o.side, |p, r, c| {
-                // a frame split in two (OpenGit's "split")
-                let s = egui::Stroke::new(1.2, c);
-                let f = r.shrink2(egui::vec2(0.5, 1.5));
-                p.rect_stroke(f, 2.0, s, egui::StrokeKind::Inside);
-                p.line_segment(
-                    [
-                        egui::pos2(r.center().x, f.min.y),
-                        egui::pos2(r.center().x, f.max.y),
-                    ],
-                    s,
-                );
+                view_icon(p, r, c, true)
             })
             .clicked()
             {
                 o.side = true;
             }
             if tbtn(ui, &tr!("diff.unified"), !o.side, |p, r, c| {
-                let s = egui::Stroke::new(1.2, c);
-                for k in 0..4 {
-                    let y = r.min.y + 3.0 + k as f32 * 2.7;
-                    p.line_segment(
-                        [egui::pos2(r.min.x + 2.0, y), egui::pos2(r.max.x - 2.0, y)],
-                        s,
-                    );
-                }
+                view_icon(p, r, c, false)
             })
             .clicked()
             {
@@ -656,13 +699,8 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
                     }
                 });
             tsep(ui);
-            let blue = if ui.visuals().dark_mode {
-                Color32::from_rgb(0x5F, 0xA8, 0xF2)
-            } else {
-                Color32::from_rgb(0x1E, 0x6F, 0xC8)
-            };
             if tbtn(ui, &tr!("bar.refresh"), false, |p, r, _| {
-                w11ui::icons::paint(p, r, w11ui::icons::Icon::Refresh, blue)
+                w11ui::icons::paint(p, r, w11ui::icons::Icon::Refresh, b)
             })
             .clicked()
             {

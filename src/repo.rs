@@ -174,6 +174,9 @@ pub struct RepoTab {
     /// The Git window's tab, and whether the window is shown.
     pub git_tab: View,
     pub show_git: bool,
+    /// The Terminal window (it shares the bottom with the Git window, as in IntelliJ).
+    pub show_term: bool,
+    pub term: crate::term::Panel,
     /// The editor area's tabs (diffs); the one shown is `diff_key`.
     pub editors: Vec<EditorTab>,
     pub status: Option<Status>,
@@ -277,6 +280,8 @@ impl RepoTab {
             show_commit: true,
             git_tab: View::History,
             show_git: true,
+            show_term: false,
+            term: Default::default(),
             editors: vec![],
             status: None,
             status_err: None,

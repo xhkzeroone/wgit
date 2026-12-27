@@ -56,6 +56,7 @@ enum Act {
     View(View),
     FocusCommit,
     Terminal,
+    ToggleTerminal,
     /// Show the next file with conflicts in Changes.
     NextConflict,
     CreatePatch,
@@ -706,6 +707,11 @@ impl App {
                 self.dialog = Some(Dialog::Remotes(crate::manage::RemoteDlg::new(t, root)));
             }
             Act::OpenWeb => self.open_web(views::WebTarget::Repo),
+            Act::ToggleTerminal => {
+                if let Some(r) = self.active_repo() {
+                    views::toggle_terminal(r);
+                }
+            }
             Act::Terminal => {
                 if let Some(r) = self.active_repo() {
                     open_terminal(&r.root.clone());
@@ -1488,7 +1494,11 @@ impl App {
                 ),
             );
         }
-        // View › Tool Windows, as in IntelliJ: Commit (Alt+0), Git (Alt+9)
+        // View › Tool Windows, as in IntelliJ: Commit (Alt+0), Git (Alt+9), Terminal (Alt+F12)
+        let term_shown = matches!(
+            self.tabs.get(self.active).map(|t| &t.kind),
+            Some(Kind::Repo(r)) if r.show_term
+        );
         let shown = |x: View| {
             view.is_some_and(|(c, g, ct, gt)| {
                 if x.in_commit_window() {
@@ -1518,6 +1528,10 @@ impl App {
                 View::Worktrees,
                 &[],
             ),
+            MenuItem::separator(),
+            it(tr!("tw.terminal"), Act::ToggleTerminal, &["Alt", "F12"], "")
+                .enabled(repo)
+                .checked(term_shown),
         ];
         vec![
             MenuItem::submenu(tr!("menu.file"), file),
@@ -1565,6 +1579,7 @@ impl App {
                 );
                 k(Modifiers::ALT, Key::Num0, Act::View(View::Changes));
                 k(Modifiers::ALT, Key::Num9, Act::View(View::History));
+                k(Modifiers::ALT, Key::F12, Act::ToggleTerminal);
             }
         });
         self.pending.extend(acts);
@@ -2449,12 +2464,21 @@ fn spawn_window(args: &[&str]) -> bool {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some(d) = &mut self.dnd {
             d.fix_input(raw);
         }
         if let Some(t) = &mut self.ti {
             t.inject(raw);
+        }
+        // the terminal's keys (the main window's), unless a menu is open (Escape closes it)
+        if raw.viewport_id == egui::ViewportId::ROOT
+            && !egui::Popup::is_any_open(ctx)
+            && let Some(Kind::Repo(r)) = self.tabs.get_mut(self.active).map(|t| &mut t.kind)
+            && r.show_term
+            && r.term.has_keyboard(ctx)
+        {
+            r.term.take_input(raw, ctx.input(|i| i.modifiers));
         }
     }
 
@@ -2546,11 +2570,25 @@ impl eframe::App for App {
             self.run(&ctx, a);
         }
 
+        // the input method: at the terminal's cursor when it has the keyboard
+        let term_ime = match self.tabs.get_mut(self.active).map(|t| &mut t.kind) {
+            Some(Kind::Repo(r)) if r.show_term => r.term.ime(&ctx),
+            _ => None,
+        };
+        if let Some((o, _)) = &term_ime {
+            let o = *o;
+            ctx.output_mut(|out| out.ime = Some(o));
+        }
         if let Some(t) = &mut self.ti {
-            let multi = ctx
-                .data(|d| d.get_temp::<bool>(views::multiline_id()))
-                .unwrap_or(false);
-            t.update(&ctx, w11ui::textinput::take_field(&ctx), multi);
+            let field = w11ui::textinput::take_field(&ctx);
+            if let Some((_, around)) = term_ime {
+                t.update(&ctx, around, false);
+            } else {
+                let multi = ctx
+                    .data(|d| d.get_temp::<bool>(views::multiline_id()))
+                    .unwrap_or(false);
+                t.update(&ctx, field, multi);
+            }
         }
         if self.menu.is_some() {
             let items = self.global_menu();

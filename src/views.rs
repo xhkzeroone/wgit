@@ -796,6 +796,7 @@ pub fn set_view(tab: &mut RepoTab, v: View) {
         tab.commit_tab = v;
     } else {
         tab.show_git = true;
+        tab.show_term = false;
         tab.git_tab = v;
         if v == View::Worktrees {
             tab.worktree_list = None;
@@ -822,6 +823,15 @@ pub fn toggle_view(tab: &mut RepoTab, v: View) {
         }
     } else {
         set_view(tab, v);
+    }
+}
+
+/// Show or hide the Terminal window (IntelliJ's Alt+F12); it takes the Git window's place.
+pub fn toggle_terminal(tab: &mut RepoTab) {
+    tab.show_term = !tab.show_term;
+    if tab.show_term {
+        tab.show_git = false;
+        tab.term.opened();
     }
 }
 

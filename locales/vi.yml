@@ -509,6 +509,7 @@ hint:
 title:
   search: "Tới hash/nhánh/tag"
 tw:
+  terminal: "Terminal"
   worktrees: "Worktrees"
   view_options: "Tuỳ chọn xem"
   stash: "Stash"
@@ -531,3 +532,13 @@ conflicts:
   one: "1 tệp bị xung đột"
   none: "Đã giải quyết hết xung đột"
   title: "Xung đột"
+term:
+  local: "Cục bộ"
+  new_tab: "Tab mới"
+  close_tab: "Đóng tab"
+  copy: "Sao chép"
+  paste: "Dán"
+  select_all: "Chọn tất cả"
+  clear: "Xoá bộ đệm"
+  open_link: "Mở liên kết"
+  copy_link: "Sao chép liên kết"

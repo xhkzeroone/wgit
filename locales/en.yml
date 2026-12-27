@@ -509,6 +509,7 @@ hint:
 title:
   search: "Go to Hash/Branch/Tag"
 tw:
+  terminal: "Terminal"
   worktrees: "Worktrees"
   view_options: "View Options"
   stash: "Stash"
@@ -531,3 +532,13 @@ conflicts:
   one: "1 file with conflicts"
   none: "All conflicts resolved"
   title: "Conflicts"
+term:
+  local: "Local"
+  new_tab: "New Tab"
+  close_tab: "Close Tab"
+  copy: "Copy"
+  paste: "Paste"
+  select_all: "Select All"
+  clear: "Clear Buffer"
+  open_link: "Open Link"
+  copy_link: "Copy Link"
