@@ -522,61 +522,47 @@ pub fn ws_flags() -> &'static [&'static str] {
     opts().ws.flags()
 }
 
-fn blue(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x5F, 0xA8, 0xF2)
-    } else {
-        Color32::from_rgb(0x1E, 0x6F, 0xC8)
-    }
-}
-
-/// A 28×28 button of the diff toolbar with a 20 icon, drawn like the app's other tool
-/// icons. `pressed` (the chosen view) gets a light blue ground and a blue icon.
+/// An icon button of the diff toolbar (IconButton 32 × 30, icon 16, Subtle): the chosen view
+/// is on (`subtle_selected`); the icon is the text colour.
 fn tbtn(
     ui: &mut Ui,
     tip: &str,
     pressed: bool,
     paint: impl Fn(&egui::Painter, egui::Rect, Color32),
 ) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
-    let dark = ui.visuals().dark_mode;
-    let b = blue(ui);
-    if pressed {
-        ui.painter()
-            .rect_filled(rect, 4.0, b.gamma_multiply(if dark { 0.18 } else { 0.14 }));
-    } else if r.hovered() {
-        let h = if dark {
-            Color32::from_white_alpha(23)
-        } else {
-            Color32::from_black_alpha(18)
-        };
-        ui.painter().rect_filled(rect, 4.0, h);
+    use w11ui::tokens as tk;
+    let (rect, r) = ui.allocate_exact_size(
+        egui::vec2(tk::ICON_BUTTON_W, tk::CONTROL_H),
+        egui::Sense::click(),
+    );
+    if let Some(f) = w11ui::icons::subtle_fill(ui, &r, pressed) {
+        ui.painter().rect_filled(rect, tk::RADIUS_MD, f);
     }
-    let c = if pressed {
-        b
-    } else {
-        ui.visuals().text_color().gamma_multiply(0.9)
-    };
+    if r.has_focus() {
+        tk::paint_focus(ui, rect, tk::RADIUS_MD);
+    }
+    let c = tk::colors(ui.visuals()).text_primary;
     paint(
         ui.painter(),
-        egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(tk::ICON_MD, tk::ICON_MD)),
         c,
     );
     r.on_hover_text(tip)
 }
 
 fn tsep(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(egui::vec2(9.0, 14.0), egui::Sense::hover());
+    // 1 × 16 between groups, 6 from each side with the 2 of item spacing
+    let (r, _) = ui.allocate_exact_size(egui::vec2(9.0, 16.0), egui::Sense::hover());
     ui.painter().vline(
         r.center().x,
         r.y_range(),
-        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+        egui::Stroke::new(1.0, w11ui::tokens::colors(ui.visuals()).stroke_divider),
     );
 }
 
-/// Previous / next difference: a short arrow with a wide head.
-fn arrow(p: &egui::Painter, r: egui::Rect, c: Color32, up: bool) {
-    let s = egui::Stroke::new(1.6, c);
+/// Previous / next difference: a short arrow with a wide head; the head in the icon tone.
+fn arrow(p: &egui::Painter, r: egui::Rect, c: Color32, tone: Color32, up: bool) {
+    let s = egui::Stroke::new(w11ui::tokens::icon_stroke(r.width()), c);
     let x = r.center().x;
     let (t, b) = (r.min.y + 3.5, r.max.y - 3.5);
     let (tip, tail, d) = if up { (t, b, 5.0) } else { (b, t, -5.0) };
@@ -587,16 +573,18 @@ fn arrow(p: &egui::Painter, r: egui::Rect, c: Color32, up: bool) {
             egui::pos2(x, tip),
             egui::pos2(x + 5.0, tip + d),
         ],
-        s,
+        egui::Stroke::new(s.width, tone),
     ));
 }
 
-/// Side by side or unified: a page frame with lines of text, in two columns or one.
-fn view_icon(p: &egui::Painter, r: egui::Rect, c: Color32, split: bool) {
-    let s = egui::Stroke::new(1.5, c);
-    let f = egui::Rect::from_center_size(r.center(), egui::vec2(17.0, 14.0));
+/// Side by side or unified: a page frame with lines of text (the icon tone), in two columns or one.
+fn view_icon(p: &egui::Painter, r: egui::Rect, c: Color32, tone: Color32, split: bool) {
+    let s = egui::Stroke::new(w11ui::tokens::icon_stroke(r.width()), c);
+    let f =
+        egui::Rect::from_center_size(r.center(), egui::vec2(r.width() * 0.875, r.height() * 0.75));
     p.rect_stroke(f, 2.5, s, egui::StrokeKind::Inside);
-    let text = egui::Stroke::new(1.3, c.gamma_multiply(0.8));
+    // lines of text in a document icon: × 0.8 of the stroke (Icon, stroke)
+    let text = egui::Stroke::new(w11ui::tokens::icon_stroke(r.width()) * 0.8, tone);
     let ys = [f.min.y + 4.5, f.center().y, f.max.y - 4.5];
     if split {
         let x = f.center().x;
@@ -644,18 +632,20 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
     let mut nav = 0i32;
     let mut reload = false;
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 40.0),
+        egui::vec2(ui.available_width(), w11ui::tokens::TOOLBAR_H),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.set_min_height(40.0);
-            ui.add_space(6.0);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let b = blue(ui);
+            ui.set_min_height(w11ui::tokens::TOOLBAR_H);
+            ui.add_space(w11ui::tokens::INSET_PANE as f32);
+            ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_2;
+            let b = w11ui::tokens::colors(ui.visuals()).text_primary;
+            let dark = ui.visuals().dark_mode;
+            let tone = w11ui::icons::tone_blue(dark);
             if tbtn(
                 ui,
                 &format!("{} (Shift+F7)", tr!("diff.prev")),
                 false,
-                |p, r, _| arrow(p, r, b, true),
+                |p, r, _| arrow(p, r, b, tone, true),
             )
             .clicked()
             {
@@ -665,7 +655,7 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
                 ui,
                 &format!("{} (F7)", tr!("diff.next")),
                 false,
-                |p, r, _| arrow(p, r, b, false),
+                |p, r, _| arrow(p, r, b, tone, false),
             )
             .clicked()
             {
@@ -673,14 +663,14 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
             }
             tsep(ui);
             if tbtn(ui, &tr!("diff.side"), o.side, |p, r, c| {
-                view_icon(p, r, c, true)
+                view_icon(p, r, c, tone, true)
             })
             .clicked()
             {
                 o.side = true;
             }
             if tbtn(ui, &tr!("diff.unified"), !o.side, |p, r, c| {
-                view_icon(p, r, c, false)
+                view_icon(p, r, c, tone, false)
             })
             .clicked()
             {
@@ -692,7 +682,7 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
                 .id(egui::Id::NULL.with(("diff_ws", id.to_owned())))
                 .show(|ui| {
                     for w in Ws::ALL {
-                        if ui.selectable_label(o.ws == w, w.label()).clicked() {
+                        if w11ui::check::option(ui, o.ws == w, w.label()).clicked() {
                             o.ws = w;
                             ui.close();
                         }
@@ -700,7 +690,7 @@ pub fn toolbar(ui: &mut Ui, id: &str, count: Option<usize>) -> bool {
                 });
             tsep(ui);
             if tbtn(ui, &tr!("bar.refresh"), false, |p, r, _| {
-                w11ui::icons::paint(p, r, w11ui::icons::Icon::Refresh, b)
+                w11ui::icons::paint_color(p, r, w11ui::icons::Icon::Refresh, b, dark)
             })
             .clicked()
             {
@@ -746,8 +736,8 @@ pub fn labels(ui: &mut Ui, left: &str, right: &str, badge: Option<&str>) {
     let side = opts().side;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     let p = ui.painter();
-    let font = egui::FontId::monospace(11.5);
-    let weak = ui.visuals().text_color().gamma_multiply(0.75);
+    let font = egui::FontId::monospace(w11ui::tokens::TEXT_SMALL);
+    let weak = w11ui::tokens::colors(ui.visuals()).text_secondary;
     let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
     p.hline(
         rect.x_range(),
@@ -760,7 +750,11 @@ pub fn labels(ui: &mut Ui, left: &str, right: &str, badge: Option<&str>) {
         p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, weak);
         if let Some(b) = badge {
             let accent = w11ui::style::accent(ui.visuals());
-            let bg = p.layout_no_wrap(b.to_owned(), egui::FontId::proportional(11.0), accent);
+            let bg = p.layout_no_wrap(
+                b.to_owned(),
+                egui::FontId::proportional(w11ui::tokens::TEXT_CAPTION),
+                accent,
+            );
             let br = Rect::from_min_size(
                 pos2(x + w + 8.0, rect.center().y - 7.5),
                 vec2(bg.size().x + 10.0, 15.0),
@@ -941,7 +935,7 @@ pub enum ViewOut {
 
 /// IntelliJ's ">>" (two chevrons pointing right).
 fn paint_apply(p: &egui::Painter, r: Rect, c: Color32) {
-    let s = egui::Stroke::new(1.5, c);
+    let s = egui::Stroke::new(w11ui::tokens::icon_stroke(r.width()), c);
     for dx in [-3.0, 3.0] {
         let x = r.center().x + dx;
         p.add(egui::Shape::line(
@@ -955,33 +949,13 @@ fn paint_apply(p: &egui::Painter, r: Rect, c: Color32) {
     }
 }
 
-/// A 12px check box, as OpenGit's inclusion box.
+/// The inclusion box of a block (OpenGit's place), drawn as the design's Checkbox.
 fn block_check(ui: &mut Ui, at: egui::Pos2, on: bool, id: egui::Id, tip: &str) -> bool {
-    let r = Rect::from_center_size(at, vec2(14.0, 14.0));
+    let r = Rect::from_center_size(at, vec2(16.0, 16.0));
     let resp = ui
         .interact(r.expand(3.0), id, Sense::click())
         .on_hover_text(tip);
-    let accent = w11ui::style::accent(ui.visuals());
-    if on {
-        ui.painter().rect_filled(r, 2.5, accent);
-        let s = egui::Stroke::new(1.6, Color32::WHITE);
-        ui.painter().add(egui::Shape::line(
-            vec![
-                pos2(r.min.x + 2.5, r.center().y),
-                pos2(r.min.x + 5.0, r.max.y - 3.0),
-                pos2(r.max.x - 2.5, r.min.y + 3.0),
-            ],
-            s,
-        ));
-    } else {
-        let c = if resp.hovered() {
-            ui.visuals().strong_text_color()
-        } else {
-            ui.visuals().weak_text_color()
-        };
-        ui.painter()
-            .rect_stroke(r, 2.5, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
-    }
+    w11ui::check::paint_box(ui, &resp, r.min, Some(on));
     resp.clicked()
 }
 
@@ -1269,7 +1243,7 @@ pub fn view(
                         ui.painter().rect_filled(
                             ar,
                             4.0,
-                            ui.visuals().widgets.hovered.weak_bg_fill,
+                            w11ui::tokens::colors(ui.visuals()).subtle_hover,
                         );
                     }
                     let col = if resp.hovered() {
@@ -1497,7 +1471,7 @@ fn hunk_buttons(
             Sense::click(),
         );
         let fill = if r.hovered() {
-            ui.visuals().widgets.hovered.weak_bg_fill
+            w11ui::tokens::colors(ui.visuals()).subtle_hover
         } else {
             ui.visuals().widgets.inactive.weak_bg_fill
         };

@@ -165,8 +165,8 @@ commit:
   options: "Commit Options"
   message: "Commit Message"
   commit_push: "Commit and Push…"
-  amend_push: "Amend and Push…"
-  amend_commit: "Amend Commit"
+  amend_push: "Amend & Push…"
+  amend_commit: "Amend"
   commit: "Commit"
   amend: Amend
   signoff: Sign-off

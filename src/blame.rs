@@ -118,7 +118,10 @@ impl Blame {
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(12.0);
-                    if ui.button(tr!("blame.close")).clicked() {
+                    if ui
+                        .add(w11ui::button::standard(tr!("blame.close")))
+                        .clicked()
+                    {
                         out = BlameOut::Close;
                     }
                 });
@@ -136,7 +139,7 @@ impl Blame {
         let text_c = ui.visuals().text_color();
         let accent = w11ui::style::accent(ui.visuals());
         let small = egui::TextStyle::Small.resolve(ui.style());
-        let hover_bg = ui.visuals().widgets.hovered.weak_bg_fill;
+        let hover_bg = w11ui::tokens::colors(ui.visuals()).subtle_hover;
         let (lo, hi) = self.span;
         egui::ScrollArea::both()
             .auto_shrink([false, false])

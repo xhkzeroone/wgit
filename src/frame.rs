@@ -5,7 +5,8 @@
 
 use super::*;
 
-const ROW: f32 = 24.0;
+/// A tree / list row (ListRow): 28.
+const ROW: f32 = w11ui::tokens::ROW_H;
 
 // ---------------------------------------------------------------------------------------------
 // Colours and small widgets
@@ -47,20 +48,11 @@ fn change_color(ui: &Ui, status: char) -> Color32 {
 }
 
 fn sel_fill(ui: &Ui) -> Color32 {
-    let a = w11ui::style::accent(ui.visuals());
-    if ui.visuals().dark_mode {
-        Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 70)
-    } else {
-        Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 55)
-    }
+    w11ui::tokens::colors(ui.visuals()).accent_tint
 }
 
 fn hover_fill(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_white_alpha(14)
-    } else {
-        Color32::from_black_alpha(14)
-    }
+    w11ui::tokens::colors(ui.visuals()).subtle_hover
 }
 
 /// Toolbar icons of IntelliJ's tool windows.
@@ -86,31 +78,14 @@ enum T {
     Open,
 }
 
-/// The colour of a toolbar icon, from the command bar's palette (gicons): green brings in,
-/// red throws away, blue looks or reloads, purple shows, yellow opens; the rest plain.
-fn t_color(ui: &Ui, t: T) -> Color32 {
-    let dark = ui.visuals().dark_mode;
-    let pick = |d: (u8, u8, u8), l: (u8, u8, u8)| {
-        let (r, g, b) = if dark { d } else { l };
-        Color32::from_rgb(r, g, b)
-    };
-    let green = || gicons::accent(ui, G::Fetch);
-    let red = || pick((0xF0, 0x76, 0x6E), (0xC4, 0x2B, 0x1C));
-    let blue = || pick((0x5F, 0xA8, 0xF2), (0x1E, 0x6F, 0xC8));
-    let purple = || gicons::accent(ui, G::Tag);
-    let yellow = || gicons::accent(ui, G::Stash);
-    match t {
-        T::Pull | T::Fetch | T::Plus | T::Check => green(),
-        T::Undo | T::Delete => red(),
-        T::Refresh | T::Locate | T::Diff => blue(),
-        T::Eye => purple(),
-        T::Open | T::Star(_) => yellow(),
-        _ => ui.visuals().text_color().gamma_multiply(0.9),
-    }
+/// Main stroke colour of a tool window icon: the control's text colour; the one accent area is
+/// added by [`paint_t_color`] (**Icon**, two tones).
+fn t_color(ui: &Ui, _t: T) -> Color32 {
+    w11ui::tokens::colors(ui.visuals()).text_primary
 }
 
 fn paint_t(p: &egui::Painter, r: Rect, t: T, c: Color32) {
-    let s = Stroke::new(1.5, c);
+    let s = Stroke::new(w11ui::tokens::icon_stroke(r.width()), c);
     let at = |x: f32, y: f32| pos2(r.min.x + x * r.width(), r.min.y + y * r.height());
     let chevron = |p: &egui::Painter, cx: f32, cy: f32, dx: f32, dy: f32| {
         // a chevron pointing (dx, dy)
@@ -204,7 +179,7 @@ fn paint_t(p: &egui::Painter, r: Rect, t: T, c: Color32) {
                             r.center().y + y * r.width() * 0.42,
                         ),
                     ],
-                    Stroke::new(2.0, c),
+                    Stroke::new(w11ui::tokens::icon_stroke(r.width()) * 1.5, c),
                 );
             }
         }
@@ -217,11 +192,9 @@ fn paint_t(p: &egui::Painter, r: Rect, t: T, c: Color32) {
                 })
                 .collect();
             if on {
-                let gold = Color32::from_rgb(0xf2, 0xc5, 0x5c);
-                p.add(egui::Shape::closed_line(
-                    pts.clone(),
-                    Stroke::new(1.3, gold),
-                ));
+                // a favourite is a state that is on: the accent (Icon: colour)
+                let gold = c;
+                p.add(egui::Shape::closed_line(pts.clone(), s));
                 // filled with thin lines from the centre (the star is not convex)
                 for w in pts.windows(2).chain(std::iter::once(&[pts[9], pts[0]][..])) {
                     p.add(egui::Shape::convex_polygon(
@@ -237,53 +210,157 @@ fn paint_t(p: &egui::Painter, r: Rect, t: T, c: Color32) {
     }
 }
 
-/// A tool window toolbar: 38 high, 6 in from the side, buttons 2 apart.
+/// A tool window icon in two tones (design language, **Icon**, two tones): the main stroke in
+/// `fg`, one accent area in the fixed icon blue — what moves, looks or is acted on.
+fn paint_t_color(p: &egui::Painter, r: Rect, t: T, fg: Color32, dark: bool) {
+    let w = w11ui::tokens::icon_stroke(r.width());
+    let s = Stroke::new(w, fg);
+    let blue = w11ui::icons::tone_blue(dark);
+    let sb = Stroke::new(w, blue);
+    let tint = blue.gamma_multiply(if dark { 0.22 } else { 0.16 });
+    let at = |x: f32, y: f32| pos2(r.min.x + x * r.width(), r.min.y + y * r.height());
+    match t {
+        T::Refresh => icons::paint_color(p, r, Icon::Refresh, fg, dark),
+        T::Eye => icons::paint_color(p, r, Icon::Eye, fg, dark),
+        T::Plus => icons::paint_color(p, r, Icon::Plus, fg, dark),
+        T::Delete => icons::paint_color(p, r, Icon::Delete, fg, dark),
+        T::Search => icons::paint_color(p, r, Icon::Search, fg, dark),
+        T::Check => icons::paint_color(p, r, Icon::Check, fg, dark),
+        T::Open => icons::paint_color(p, r, Icon::Open, fg, dark),
+        T::Pull => gicons::paint_color(p, r, G::Pull, fg, dark),
+        T::Fetch => gicons::paint_color(p, r, G::Fetch, fg, dark),
+        T::Undo => {
+            let pts: Vec<_> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 - i as f32 / 12.0 * 1.25);
+                    at(0.5 + 0.3 * a.cos(), 0.55 - 0.3 * a.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, s));
+            p.line_segment([at(0.2, 0.55), at(0.08, 0.38)], sb);
+            p.line_segment([at(0.2, 0.55), at(0.36, 0.44)], sb);
+        }
+        T::Locate => {
+            p.circle_filled(r.center(), r.width() * 0.28, tint);
+            p.circle_stroke(r.center(), r.width() * 0.28, sb);
+            p.circle_filled(r.center(), r.width() * 0.08, blue);
+            for (a, b) in [
+                ((0.5, 0.05), (0.5, 0.2)),
+                ((0.5, 0.8), (0.5, 0.95)),
+                ((0.05, 0.5), (0.2, 0.5)),
+                ((0.8, 0.5), (0.95, 0.5)),
+            ] {
+                p.line_segment([at(a.0, a.1), at(b.0, b.1)], s);
+            }
+        }
+        T::ExpandAll | T::CollapseAll => {
+            // the middle line stays; the chevrons that open or close are the accent
+            p.line_segment([at(0.2, 0.5), at(0.8, 0.5)], s);
+            let out = t == T::ExpandAll;
+            for (y0, up) in [(0.06, out), (0.68, !out)] {
+                let (a, b) = if up { (y0 + 0.26, y0) } else { (y0, y0 + 0.26) };
+                p.add(egui::Shape::line(
+                    vec![at(0.25, a), at(0.5, b), at(0.75, a)],
+                    sb,
+                ));
+            }
+        }
+        T::Left | T::Right => {
+            let d = if t == T::Left { -1.0 } else { 1.0 };
+            p.add(egui::Shape::line(
+                vec![
+                    at(0.5 - d * 0.22, 0.28),
+                    at(0.5 + d * 0.13, 0.5),
+                    at(0.5 - d * 0.22, 0.72),
+                ],
+                sb,
+            ));
+        }
+        T::Diff => {
+            let f = Rect::from_min_max(at(0.08, 0.15), at(0.92, 0.85));
+            p.rect_stroke(f, 2.0, s, egui::StrokeKind::Inside);
+            p.line_segment([at(0.5, 0.15), at(0.5, 0.85)], s);
+            p.line_segment([at(0.2, 0.5), at(0.38, 0.5)], sb);
+            p.line_segment([at(0.62, 0.5), at(0.8, 0.5)], sb);
+            p.line_segment([at(0.71, 0.41), at(0.71, 0.59)], sb);
+        }
+        T::Gear => {
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let (x, y) = (a.cos(), a.sin());
+                let c = r.center();
+                p.line_segment(
+                    [
+                        pos2(c.x + x * r.width() * 0.27, c.y + y * r.width() * 0.27),
+                        pos2(c.x + x * r.width() * 0.42, c.y + y * r.width() * 0.42),
+                    ],
+                    Stroke::new(w * 1.5, fg),
+                );
+            }
+            p.circle_filled(r.center(), r.width() * 0.2, tint);
+            p.circle_stroke(r.center(), r.width() * 0.2, sb);
+        }
+        T::Star(_) => paint_t(p, r, t, fg),
+    }
+}
+
+/// The toolbar row of a tool window: 36 high, 8 from the column's edges (`INSET_SIDEBAR`),
+/// buttons 2 apart.
 fn toolbar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    use w11ui::tokens as tk;
     ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), 38.0),
+        vec2(ui.available_width(), tk::TOOLBAR_H),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.set_min_height(38.0);
-            ui.add_space(6.0);
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.set_min_height(tk::TOOLBAR_H);
+            ui.add_space(tk::INSET_SIDEBAR as f32);
+            ui.spacing_mut().item_spacing.x = tk::SPACE_2;
             add(ui)
         },
     )
     .inner
 }
 
-/// An icon button of a tool window toolbar: 28 square, a 20 icon in its colour.
+/// An icon button of a tool window toolbar: 32 × 30, a 16 icon in its colour (IconButton).
 fn tool(ui: &mut Ui, t: T, tip: &str, enabled: bool) -> egui::Response {
-    tool_sized(ui, t, tip, enabled, 28.0, 20.0)
+    tool_sized(
+        ui,
+        t,
+        tip,
+        enabled,
+        w11ui::tokens::ICON_BUTTON_W,
+        w11ui::tokens::ICON_MD,
+    )
 }
 
 /// [`tool`] of another size: `size` the button, `icon` the glyph.
 fn tool_sized(ui: &mut Ui, t: T, tip: &str, enabled: bool, size: f32, icon: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let h = size.min(w11ui::tokens::CONTROL_H);
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, h), Sense::click());
     let resp = if enabled {
         resp
     } else {
         ui.interact(rect, resp.id, Sense::hover())
     };
-    if enabled && resp.hovered() {
-        ui.painter().rect_filled(rect, 4.0, hover_fill(ui));
+    if enabled && let Some(f) = w11ui::icons::subtle_fill(ui, &resp, false) {
+        ui.painter().rect_filled(rect, w11ui::tokens::RADIUS_MD, f);
     }
-    let c = if enabled {
-        t_color(ui, t)
+    if resp.has_focus() {
+        w11ui::tokens::paint_focus(ui, rect, w11ui::tokens::RADIUS_MD);
+    }
+    let ir = Rect::from_center_size(rect.center(), vec2(icon, icon));
+    if enabled {
+        paint_t_color(ui.painter(), ir, t, t_color(ui, t), ui.visuals().dark_mode);
     } else {
-        ui.visuals().weak_text_color().gamma_multiply(0.6)
-    };
-    paint_t(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), vec2(icon, icon)),
-        t,
-        c,
-    );
+        let c = w11ui::tokens::colors(ui.visuals()).text_disabled;
+        paint_t(ui.painter(), ir, t, c);
+    }
     resp.on_hover_text(tip)
 }
 
+/// A 1 × 16 line between two groups of buttons, 6 from each (with the 2 of item spacing).
 fn tool_sep(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(11.0, 20.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(9.0, 16.0), Sense::hover());
     ui.painter().vline(
         r.center().x,
         r.y_range(),
@@ -298,10 +375,9 @@ fn header_tab(ui: &mut Ui, text: &str, on: bool) -> egui::Response {
         .painter()
         .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 28.0), Sense::click());
-    if on {
-        ui.painter().rect_filled(rect, 6.0, sel_fill(ui));
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 6.0, hover_fill(ui));
+    // selected tab: subtle_selected, as every segment / toggled button
+    if let Some(f) = w11ui::icons::subtle_fill(ui, &resp, on) {
+        ui.painter().rect_filled(rect, 6.0, f);
     }
     ui.painter().galley(
         pos2(rect.min.x + 10.0, rect.center().y - g.size().y / 2.0),
@@ -321,8 +397,8 @@ fn tw_header(
     egui::Panel::top(id)
         .exact_size(40.0)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
-            left: 8,
-            right: 6,
+            left: w11ui::tokens::INSET_SIDEBAR,
+            right: w11ui::tokens::INSET_SIDEBAR,
             top: 0,
             bottom: 0,
         }))
@@ -378,16 +454,20 @@ fn tree_row(
     if !ui.is_rect_visible(rect) {
         return out;
     }
+    // ListRow in content: hover subtle, selected accent tint, radius 6; tree: indent 16,
+    // chevron 10 then 6 to the icon (a leaf keeps the chevron's place)
+    use w11ui::tokens as tk;
     if selected {
-        ui.painter().rect_filled(rect, 0.0, sel_fill(ui));
+        ui.painter().rect_filled(rect, tk::RADIUS_MD, sel_fill(ui));
     } else if out.resp.hovered() {
-        ui.painter().rect_filled(rect, 0.0, hover_fill(ui));
+        ui.painter()
+            .rect_filled(rect, tk::RADIUS_MD, hover_fill(ui));
     }
     let cy = rect.center().y;
-    let mut x = rect.min.x + 6.0 + depth as f32 * 18.0;
+    let mut x = rect.min.x + tk::SPACE_8 + depth as f32 * tk::INDENT_TREE;
     let weak = ui.visuals().weak_text_color();
     if let Some(o) = open {
-        let ar = Rect::from_center_size(pos2(x + 7.0, cy), vec2(12.0, 12.0));
+        let ar = Rect::from_center_size(pos2(x + 5.0, cy), vec2(tk::ICON_XS, tk::ICON_XS));
         let hit = ui.interact(ar.expand(3.0), out.resp.id.with("arrow"), Sense::click());
         icons::paint(
             ui.painter(),
@@ -401,15 +481,15 @@ fn tree_row(
         );
         out.expander = hit.clicked();
     }
-    x += 16.0;
+    x += tk::ICON_XS + tk::SPACE_6;
     if let Some(state) = check {
         let cr = Rect::from_center_size(pos2(x + 8.0, cy), vec2(16.0, 16.0));
         let hit = ui.interact(cr.expand(3.0), out.resp.id.with("check"), Sense::click());
-        paint_check(ui, cr, state, hit.hovered());
+        w11ui::check::paint_box(ui, &hit, cr.min, state);
         out.check = hit.clicked();
-        x += 22.0;
+        x += 16.0 + tk::SPACE_8;
     }
-    let ir = Rect::from_min_size(pos2(x, cy - 9.0), vec2(18.0, 18.0));
+    let ir = Rect::from_min_size(pos2(x, cy - 8.0), vec2(tk::ICON_MD, tk::ICON_MD));
     let has_icon = !matches!(icon, RowIcon::None);
     match icon {
         RowIcon::None => {}
@@ -437,7 +517,7 @@ fn tree_row(
         }
     }
     if has_icon {
-        x += 24.0;
+        x += tk::ICON_MD + tk::SPACE_8;
     }
     let mut font = egui::TextStyle::Body.resolve(ui.style());
     if strong {
@@ -451,18 +531,21 @@ fn tree_row(
     } else {
         ui.visuals().text_color()
     });
-    let clip = Rect::from_min_max(pos2(x, rect.min.y), pos2(rect.max.x - 4.0, rect.max.y));
+    let clip = Rect::from_min_max(
+        pos2(x, rect.min.y),
+        pos2(rect.max.x - tk::SPACE_8, rect.max.y),
+    );
     let p = ui.painter().with_clip_rect(clip);
     let g = p.layout_no_wrap(text.to_owned(), font, fg);
     let w = g.size().x;
     p.galley(pos2(x, cy - g.size().y / 2.0), g, fg);
     if !detail.is_empty() {
         p.text(
-            pos2(x + w + 7.0, cy),
+            pos2(x + w + tk::SPACE_8, cy),
             egui::Align2::LEFT_CENTER,
             detail,
-            egui::TextStyle::Body.resolve(ui.style()),
-            weak,
+            egui::FontId::proportional(tk::TEXT_SMALL),
+            tk::colors(ui.visuals()).text_secondary,
         );
     }
     out
@@ -566,10 +649,11 @@ pub fn repo_ui(
             });
     }
     if tab.show_commit {
+        let min_w = commit_window_min_w(ui);
         egui::Panel::left(("commit_window", &tab.id))
             .resizable(true)
-            .default_size(300.0)
-            .size_range(200.0..=(ui.available_width() * 0.7).max(260.0))
+            .default_size(300.0f32.max(min_w))
+            .size_range(min_w..=(ui.available_width() * 0.7).max(min_w + 60.0))
             .frame(egui::Frame::new().fill(fill_c))
             .show_separator_line(true)
             .show(ui, |ui| {
@@ -580,6 +664,27 @@ pub fn repo_ui(
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(fill_c))
         .show(ui, |ui| editor_area(ui, tab, out));
+}
+
+/// The narrowest the Commit window may be: its button row (the longer label of each button,
+/// with and without Amend) and the gear never overlap — 8 + button + 8 + button + 8 + 32 + 8.
+/// 8 + Amend row 30 + 8 + message (three lines, 64) + 8 + buttons 30 + 8.
+const COMMIT_MSG_MIN_H: f32 = 156.0;
+
+fn commit_window_min_w(ui: &Ui) -> f32 {
+    use w11ui::tokens as tk;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let w = |key: &str| {
+        ui.painter()
+            .layout_no_wrap(tr!(key), font.clone(), Color32::WHITE)
+            .size()
+            .x
+            + 2.0 * tk::PAD_BUTTON_X
+    };
+    let commit = w("commit.commit").max(w("commit.amend_commit"));
+    let push = w("commit.commit_push").max(w("commit.amend_push"));
+    let side = tk::INSET_SIDEBAR as f32;
+    (side + commit + tk::SPACE_8 + push + tk::SPACE_8 + tk::ICON_BUTTON_W + side).ceil()
 }
 
 /// The tool window buttons: Commit at the top; Git and Terminal at the bottom.
@@ -596,10 +701,12 @@ fn stripe(ui: &mut Ui, tab: &mut RepoTab) {
                 let resp = ui
                     .interact(rect, ui.scope_id().with(key), Sense::click())
                     .on_hover_text(tip);
-                if on {
-                    ui.painter().rect_filled(rect, 8.0, sel_fill(ui));
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 8.0, hover_fill(ui));
+                // OpenGit's stripe button (32 × 32, radius 8); a toggle: on = subtle_selected
+                if let Some(f) = w11ui::icons::subtle_fill(ui, &resp, on) {
+                    ui.painter().rect_filled(rect, w11ui::tokens::RADIUS_LG, f);
+                }
+                if resp.has_focus() {
+                    w11ui::tokens::paint_focus(ui, rect, w11ui::tokens::RADIUS_LG);
                 }
                 (rect, resp)
             };
@@ -611,44 +718,54 @@ fn stripe(ui: &mut Ui, tab: &mut RepoTab) {
                 &format!("{} (Alt+0)", tr!("tw.commit")),
                 "commit",
             );
-            gicons::paint(
+            gicons::paint_color(
                 ui.painter(),
-                Rect::from_center_size(rc.center(), vec2(20.0, 20.0)),
+                Rect::from_center_size(
+                    rc.center(),
+                    vec2(w11ui::tokens::ICON_NAV, w11ui::tokens::ICON_NAV),
+                ),
                 G::Changes,
                 gicons::accent(ui, G::Fetch),
+                ui.visuals().dark_mode,
             );
             let n = tab.change_count();
             if n > 0 {
                 // a small pill in the button's top-right corner, inside it
                 let text = if n > 99 { "99+".into() } else { n.to_string() };
+                // number badge (Badge): 16 high, round, ground `accent_tint`, strong text
+                let bc = w11ui::tokens::colors(ui.visuals());
                 let g = ui.painter().layout_no_wrap(
                     text,
-                    egui::FontId::proportional(9.0),
-                    Color32::WHITE,
+                    egui::FontId::proportional(w11ui::tokens::TEXT_CAPTION),
+                    bc.text_strong,
                 );
-                let w = (g.size().x + 6.0).max(13.0);
+                let h = w11ui::tokens::SELECTION_PILL_H;
+                let w = (g.size().x + 8.0).max(h);
                 let pill =
-                    Rect::from_min_size(pos2(rc.max.x - w - 1.0, rc.min.y + 1.0), vec2(w, 13.0));
-                ui.painter()
-                    .rect_filled(pill, 6.5, w11ui::style::accent(ui.visuals()));
+                    Rect::from_min_size(pos2(rc.max.x - w + 2.0, rc.min.y - 2.0), vec2(w, h));
+                ui.painter().rect_filled(pill, h / 2.0, bc.accent_tint);
                 ui.painter().galley(
                     pos2(
                         pill.center().x - g.size().x / 2.0,
                         pill.center().y - g.size().y / 2.0,
                     ),
                     g,
-                    Color32::WHITE,
+                    bc.text_strong,
                 );
             }
             if c.clicked() {
                 tab.show_commit = !tab.show_commit;
             }
             let (rg, g) = button(ui, r.max.y - 56.0, tab.show_git, "Git (Alt+9)", "git");
-            gicons::paint(
+            gicons::paint_color(
                 ui.painter(),
-                Rect::from_center_size(rg.center(), vec2(20.0, 20.0)),
+                Rect::from_center_size(
+                    rg.center(),
+                    vec2(w11ui::tokens::ICON_NAV, w11ui::tokens::ICON_NAV),
+                ),
                 G::Branch,
                 gicons::accent(ui, G::Branch),
+                ui.visuals().dark_mode,
             );
             if g.clicked() {
                 tab.show_git = !tab.show_git;
@@ -664,11 +781,15 @@ fn stripe(ui: &mut Ui, tab: &mut RepoTab) {
                 &format!("{} (Alt+F12)", tr!("tw.terminal")),
                 "term",
             );
-            icons::paint(
+            icons::paint_color(
                 ui.painter(),
-                Rect::from_center_size(rt.center(), vec2(20.0, 20.0)),
+                Rect::from_center_size(
+                    rt.center(),
+                    vec2(w11ui::tokens::ICON_NAV, w11ui::tokens::ICON_NAV),
+                ),
                 Icon::Terminal,
                 fg,
+                ui.visuals().dark_mode,
             );
             if t.clicked() {
                 crate::views::toggle_terminal(tab);
@@ -684,7 +805,7 @@ fn status_bar(ui: &mut Ui, tab: &mut RepoTab) {
         .frame(
             egui::Frame::new()
                 .fill(w11ui::style::title_fill(ui.visuals()))
-                .inner_margin(egui::Margin::symmetric(12, 0)),
+                .inner_margin(w11ui::tokens::margin_status()),
         )
         .show_separator_line(true)
         .show(ui, |ui| {
@@ -721,7 +842,7 @@ fn status_bar(ui: &mut Ui, tab: &mut RepoTab) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(b) = &tab.busy {
                         ui.label(RichText::new(b).color(weak));
-                        ui.add(egui::Spinner::new().size(13.0));
+                        ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_SM));
                     } else if let Some((n, _)) = &tab.notice {
                         ui.label(RichText::new(format!("✓ {n}")).color(weak));
                     }
@@ -762,13 +883,9 @@ fn commit_window(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     egui::Panel::bottom(("commit_message", &tab.id))
         .resizable(true)
         .default_size((h * 0.38).max(180.0))
-        .size_range(130.0..=(h - 90.0).max(140.0))
-        .frame(egui::Frame::new().inner_margin(egui::Margin {
-            left: 8,
-            right: 8,
-            top: 6,
-            bottom: 8,
-        }))
+        // the least: the Amend row, three lines of message and the button row, all whole
+        .size_range(COMMIT_MSG_MIN_H..=(h - 90.0).max(COMMIT_MSG_MIN_H + 10.0))
+        .frame(egui::Frame::new().inner_margin(egui::Margin::same(w11ui::tokens::INSET_SIDEBAR)))
         .show_separator_line(true)
         .show(ui, |ui| {
             fill(ui);
@@ -1179,25 +1296,53 @@ fn commit_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     let by_check = !merging;
     let any = tab.change_count() > 0;
     ui.horizontal(|ui| {
+        ui.set_height(w11ui::tokens::CONTROL_H);
         let mut amend = tab.amend;
-        if ui.checkbox(&mut amend, tr!("commit.amend")).changed() {
+        if w11ui::check::checkbox(ui, &mut amend, tr!("commit.amend")).changed() {
             tab.set_amend(amend);
         }
     });
-    ui.add_space(4.0);
-    let buttons_h = 38.0;
-    let h = (ui.available_height() - buttons_h).max(40.0);
-    let te = egui::TextEdit::multiline(&mut tab.message)
-        .id(message_id())
-        .hint_text(tr!("commit.message"))
-        .desired_width(f32::INFINITY)
-        .min_size(vec2(0.0, h))
-        .lock_focus(true);
-    let resp = egui::ScrollArea::vertical()
-        .id_salt("commit_message_scroll")
-        .max_height(h)
-        .auto_shrink([false, false])
-        .show(ui, |ui| te.show(ui))
+    ui.add_space(w11ui::tokens::SPACE_8 - ui.spacing().item_spacing.y);
+    // the button row under the field: 8 apart, a control high. It must add up exactly to what
+    // is left, or the panel grows by the difference every frame.
+    let gap = w11ui::tokens::SPACE_8;
+    let buttons_h = gap + w11ui::tokens::CONTROL_H;
+    let h = (ui.available_height() - buttons_h).floor().max(0.0);
+    // The field's frame sits outside the scroll area, so a long message scrolls inside a frame
+    // that stays whole (TextInput: border 1, stroke_field; focus: the selection stroke).
+    let v = ui.visuals().clone();
+    let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h));
+    let focused = ui.memory(|m| m.has_focus(message_id()));
+    let border = if focused {
+        v.selection.stroke.color
+    } else if ui.rect_contains_pointer(rect) {
+        v.widgets.hovered.bg_stroke.color
+    } else {
+        v.widgets.inactive.bg_stroke.color
+    };
+    let inner_h = (h - 2.0).max(0.0);
+    let resp = egui::Frame::new()
+        .fill(v.text_edit_bg_color())
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(v.widgets.inactive.corner_radius)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("commit_message_scroll")
+                .max_height(inner_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::TextEdit::multiline(&mut tab.message)
+                        .id(message_id())
+                        .hint_text(tr!("commit.message"))
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(1)
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(11, 7)))
+                        .min_size(vec2(0.0, inner_h))
+                        .lock_focus(true)
+                        .show(ui)
+                })
+                .inner
+        })
         .inner;
     w11ui::textinput::field(ui, &resp, &tab.message);
     if resp.response.has_focus() {
@@ -1211,20 +1356,15 @@ fn commit_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         && tab.status.as_ref().is_some_and(|s| {
             s.in_progress.is_none() || s.files.iter().all(|f| f.kind != Kind::Conflict)
         });
-    ui.add_space(6.0);
+    ui.add_space(gap - ui.spacing().item_spacing.y);
     ui.horizontal(|ui| {
+        ui.set_height(w11ui::tokens::CONTROL_H);
         let label = if tab.amend {
             tr!("commit.amend_commit")
         } else {
             tr!("commit.commit")
         };
-        let primary = if can {
-            egui::Button::new(RichText::new(label).color(Color32::WHITE))
-                .fill(w11ui::style::accent(ui.visuals()))
-        } else {
-            egui::Button::new(label)
-        }
-        .min_size(vec2(72.0, 28.0));
+        let primary = w11ui::button::primary_if(can, label);
         if ui
             .add_enabled(can, primary)
             .on_hover_text("Ctrl+Enter")
@@ -1243,10 +1383,7 @@ fn commit_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         } else {
             tr!("commit.commit_push")
         };
-        if ui
-            .add_enabled(can, egui::Button::new(push).min_size(vec2(72.0, 28.0)))
-            .clicked()
-        {
+        if ui.add_enabled(can, w11ui::button::standard(push)).clicked() {
             out.push(UiAct::Git(commit_act(
                 by_check,
                 &checked,
@@ -1262,8 +1399,8 @@ fn commit_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                     ui.set_min_width(240.0);
                     ui.label(RichText::new(tr!("commit.options")).strong());
                     ui.add_space(4.0);
-                    ui.checkbox(&mut tab.signoff, tr!("commit.signoff"));
-                    ui.checkbox(&mut tab.run_hooks, tr!("commit.hooks"))
+                    w11ui::check::checkbox(ui, &mut tab.signoff, tr!("commit.signoff"));
+                    w11ui::check::checkbox(ui, &mut tab.run_hooks, tr!("commit.hooks"))
                         .on_hover_text(tr!("commit.hooks_tip"));
                     if !tab.identity.trim().is_empty() && tab.identity.trim() != "<>" {
                         ui.add_space(4.0);
@@ -1499,64 +1636,81 @@ fn log_tab(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
 
 /// Text or hash, Branch, User, Date, Paths; on the right go to, view options, refresh.
 fn filter_bar(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>, show_branches: bool) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(32.0);
-        ui.add_space(6.0);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if !show_branches && tool(ui, T::Right, &tr!("log.show_branches"), true).clicked() {
-            ui.data_mut(|d| d.insert_persisted(show_branches_id(), true));
+    use w11ui::tokens as tk;
+    let row = vec2(ui.available_width(), tk::TOOLBAR_H);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+        // right side first (rule "Khoảng cách" §5): the filters get what is left and never
+        // run under the buttons
+        ui.add_space(tk::INSET_SIDEBAR as f32);
+        ui.spacing_mut().item_spacing.x = tk::SPACE_2;
+        let mut reload_right = false;
+        if tool(ui, T::Search, &tr!("log.go_to"), true).clicked() {
+            out.push(UiAct::GoToPrompt);
         }
-        let mut reload = false;
-        let w = (ui.available_width() * 0.3).clamp(100.0, 260.0);
-        let r = search_field_ex(ui, &mut tab.log_filter, &tr!("log.text_or_hash"), w, 50);
-        if r.changed() {
-            tab.log_typed = Some(std::time::Instant::now());
+        if view_options(ui, tab) {
+            reload_right = true;
         }
-        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            tab.log_typed = None;
-            reload = true;
+        if tool(ui, T::Refresh, &tr!("bar.refresh"), true).clicked() {
+            reload_right = true;
         }
-        // .* and Cc sit inside the field, at its right end
-        let toggles = Rect::from_min_max(
-            pos2(r.rect.max.x - 46.0, r.rect.center().y - 10.0),
-            pos2(r.rect.max.x - 2.0, r.rect.center().y + 10.0),
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(toggles)
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if toggle(ui, &mut tab.log_regex, ".*", &tr!("log.regex")) {
-                    reload = !tab.log_filter.trim().is_empty();
-                }
-                if toggle(ui, &mut tab.log_case, "Cc", &tr!("log.match_case")) {
-                    reload = !tab.log_filter.trim().is_empty();
-                }
-            },
-        );
-        ui.add_space(2.0);
-        branch_filter(ui, tab);
-        reload |= author_filter(ui, tab);
-        reload |= date_filter(ui, tab);
-        reload |= path_filter(ui, tab, out);
-        if reload {
+        if tab.log_loading {
+            ui.add(egui::Spinner::new().size(tk::ICON_SM));
+        }
+        if reload_right {
             tab.load_log();
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if tool(ui, T::Search, &tr!("log.go_to"), true).clicked() {
-                out.push(UiAct::GoToPrompt);
+        ui.add_space(tk::SPACE_8);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+            ui.add_space(tk::INSET_SIDEBAR as f32);
+            ui.spacing_mut().item_spacing.x = tk::SPACE_8;
+            if !show_branches && tool(ui, T::Right, &tr!("log.show_branches"), true).clicked() {
+                ui.data_mut(|d| d.insert_persisted(show_branches_id(), true));
             }
-            if view_options(ui, tab) {
+            let mut reload = false;
+            // the field takes what the filters leave (their width from the last frame)
+            let filters_id = ui.scope_id().with("log_filters_w");
+            let filters_w: f32 = ui.data(|d| d.get_temp(filters_id)).unwrap_or(360.0);
+            let w = (ui.available_width() - filters_w - tk::SPACE_8).clamp(120.0, 320.0);
+            let r = search_field_ex(ui, &mut tab.log_filter, &tr!("log.text_or_hash"), w, 50);
+            if r.changed() {
+                tab.log_typed = Some(std::time::Instant::now());
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                tab.log_typed = None;
+                reload = true;
+            }
+            // .* and Cc sit inside the field, at its right end
+            let toggles = Rect::from_min_max(
+                pos2(r.rect.max.x - 46.0, r.rect.center().y - 10.0),
+                pos2(r.rect.max.x - 2.0, r.rect.center().y + 10.0),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(toggles)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if toggle(ui, &mut tab.log_regex, ".*", &tr!("log.regex")) {
+                        reload = !tab.log_filter.trim().is_empty();
+                    }
+                    if toggle(ui, &mut tab.log_case, "Cc", &tr!("log.match_case")) {
+                        reload = !tab.log_filter.trim().is_empty();
+                    }
+                },
+            );
+            let x0 = ui.cursor().min.x;
+            branch_filter(ui, tab);
+            reload |= author_filter(ui, tab);
+            reload |= date_filter(ui, tab);
+            reload |= path_filter(ui, tab, out);
+            let used = ui.cursor().min.x - x0;
+            if (used - filters_w).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(filters_id, used));
+                ui.ctx().request_repaint();
+            }
+            if reload {
                 tab.load_log();
-            }
-            if tool(ui, T::Refresh, &tr!("bar.refresh"), true).clicked() {
-                tab.load_log();
-            }
-            if tab.log_loading {
-                ui.spinner();
             }
         });
     });
@@ -1585,8 +1739,7 @@ fn branch_filter(ui: &mut Ui, tab: &mut RepoTab) {
             egui::ScrollArea::vertical()
                 .max_height(420.0)
                 .show(ui, |ui| {
-                    if ui
-                        .selectable_label(tab.log_branch.as_deref() == Some("HEAD"), "HEAD")
+                    if w11ui::check::option(ui, tab.log_branch.as_deref() == Some("HEAD"), "HEAD")
                         .clicked()
                     {
                         pick = Some(Some("HEAD".into()));
@@ -1596,12 +1749,12 @@ fn branch_filter(ui: &mut Ui, tab: &mut RepoTab) {
                         if b.name.ends_with("/HEAD") {
                             continue;
                         }
-                        if ui
-                            .selectable_label(
-                                tab.log_branch.as_deref() == Some(b.name.as_str()),
-                                &b.name,
-                            )
-                            .clicked()
+                        if w11ui::check::option(
+                            ui,
+                            tab.log_branch.as_deref() == Some(b.name.as_str()),
+                            &b.name,
+                        )
+                        .clicked()
                         {
                             pick = Some(Some(b.name.clone()));
                         }
@@ -1835,7 +1988,7 @@ fn branch_tree_rows(
             BNode::Branch { label, b } => {
                 let key = format!("b:{}", b.name);
                 let icon = if b.head {
-                    RowIcon::G(G::Tag, Color32::from_rgb(0xe0, 0xb0, 0x3c))
+                    RowIcon::G(G::Tag, w11ui::tokens::colors(ui.visuals()).text_primary)
                 } else if favorite(&b.name) {
                     RowIcon::Paint(T::Star(true), accent)
                 } else {
@@ -1930,8 +2083,16 @@ fn branches_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             .layout(Layout::top_down(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let big =
-                |ui: &mut Ui, t: T, tip: &str, on: bool| tool_sized(ui, t, tip, on, 30.0, 20.0);
+            let big = |ui: &mut Ui, t: T, tip: &str, on: bool| {
+                tool_sized(
+                    ui,
+                    t,
+                    tip,
+                    on,
+                    w11ui::tokens::CONTROL_H,
+                    w11ui::tokens::ICON_MD,
+                )
+            };
             if big(ui, T::Left, &tr!("log.hide_branches"), true).clicked() {
                 ui.data_mut(|d| d.insert_persisted(show_branches_id(), false));
             }
@@ -1970,13 +2131,14 @@ fn branches_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             .max_rect(main)
             .layout(Layout::top_down(Align::Min)),
         |ui| {
-            ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                let w = ui.available_width() - 8.0;
+            // the same 36 row as the log's filter bar next to it, 8 from the column's edges
+            use w11ui::tokens as tk;
+            let row = vec2(ui.available_width(), tk::TOOLBAR_H);
+            ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+                ui.add_space(tk::SPACE_8);
+                let w = ui.available_width() - tk::SPACE_8;
                 search_field(ui, &mut q, &tr!("branch.branch_or_tag"), w);
             });
-            ui.add_space(3.0);
             let nodes = branch_nodes(tab, &q);
             egui::ScrollArea::vertical()
                 .id_salt("log_branch_tree")
@@ -2106,8 +2268,8 @@ fn details_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     let web_host = tab.web().map(|w| w.host.name());
     let Some(d) = tab.detail.clone() else {
         if tab.sel_commit.is_some() {
-            ui.add_space(30.0);
-            ui.vertical_centered(|ui| ui.spinner());
+            ui.add_space(w11ui::tokens::SPACE_48 - 8.0);
+            ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_LG)));
         } else {
             let r = ui.available_rect_before_wrap();
             ui.painter().text(
@@ -2127,7 +2289,7 @@ fn details_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         .resizable(true)
         .default_size((h * 0.4).max(90.0))
         .size_range(60.0..=(h - 90.0).max(80.0))
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 10)))
+        .frame(egui::Frame::new().inner_margin(w11ui::tokens::margin_pane()))
         .show_separator_line(true)
         .show(ui, |ui| {
             fill(ui);
@@ -2371,7 +2533,10 @@ fn editor_tabs(ui: &mut Ui, tab: &mut RepoTab) {
     let mut pin = None;
     egui::Panel::top(("editor_tabs", &tab.id))
         .exact_size(38.0)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 0)))
+        .frame(
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(w11ui::tokens::INSET_SIDEBAR, 0)),
+        )
         .show_separator_line(true)
         .show(ui, |ui| {
             egui::ScrollArea::horizontal()
@@ -2510,12 +2675,13 @@ fn empty_editor(ui: &mut Ui) {
             font.clone(),
             ui.visuals().weak_text_color(),
         );
+        // keys in the text colour: the accent is for what is on or the main action
         ui.painter().text(
             pos2(rect.center().x + 8.0, y),
             egui::Align2::LEFT_CENTER,
             *keys,
             font.clone(),
-            w11ui::style::accent(ui.visuals()),
+            w11ui::tokens::colors(ui.visuals()).text_primary,
         );
     }
 }
@@ -2545,8 +2711,8 @@ fn editor_area(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         return;
     }
     if tab.blame_loading || tab.compare_loading || tab.merge_loading.is_some() {
-        ui.add_space(30.0);
-        ui.vertical_centered(|ui| ui.spinner());
+        ui.add_space(w11ui::tokens::SPACE_48 - 8.0);
+        ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_LG)));
         return;
     }
     if tab.compare.is_some() {
@@ -2570,10 +2736,7 @@ fn editor_area(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             ui.label(
                 RichText::new(tr!("merge.conflict_note")).color(ui.visuals().weak_text_color()),
             );
-            let b = egui::Button::new(
-                RichText::new(tr!("menu.resolve_conflicts")).color(Color32::WHITE),
-            )
-            .fill(w11ui::style::accent(ui.visuals()));
+            let b = w11ui::button::accent(tr!("menu.resolve_conflicts"));
             if ui.add(b).clicked() {
                 out.push(UiAct::Merge(f.path.clone()));
             }

@@ -143,17 +143,12 @@ pub fn command_bar(
         .frame(
             egui::Frame::new()
                 .fill(ui.visuals().panel_fill)
-                .inner_margin(egui::Margin {
-                    left: 8,
-                    right: 8,
-                    top: 5,
-                    bottom: 5,
-                }),
+                .inner_margin(w11ui::tokens::margin_bar()),
         )
         .show_separator_line(true)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_2;
                 let idle = tab.busy.is_none();
                 // current branch, with the branch menu
                 let mut label = tab.branch_label();
@@ -254,10 +249,11 @@ pub fn command_bar(
 
 /// The command bar's search button: Go to Hash/Branch/Tag.
 pub fn bar_search(ui: &mut Ui) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
     bar_button(
         ui,
         &format!("{} (Ctrl+G)", tr!("title.search")),
-        |p, r, c| icons::paint(p, r, Icon::Search, c),
+        move |p, r, c| icons::paint_color(p, r, Icon::Search, c, dark),
     )
 }
 
@@ -266,45 +262,56 @@ fn bar_button(
     tip: &str,
     paint: impl Fn(&egui::Painter, egui::Rect, Color32),
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
-    if resp.hovered() || resp.is_pointer_button_down_on() {
-        ui.painter()
-            .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    use w11ui::tokens as tk;
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(tk::ICON_BUTTON_W, tk::CONTROL_H),
+        egui::Sense::click(),
+    );
+    if let Some(f) = icons::subtle_fill(ui, &resp, false) {
+        ui.painter().rect_filled(rect, tk::RADIUS_MD, f);
+    }
+    if resp.has_focus() {
+        tk::paint_focus(ui, rect, tk::RADIUS_MD);
     }
     paint(
         ui.painter(),
-        egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(tk::ICON_MD, tk::ICON_MD)),
         ui.visuals().text_color(),
     );
     resp.on_hover_text(tip)
 }
 
-/// An icon button of the command bar, as big as its text buttons' icons.
+/// An icon button of the command bar (IconButton 32 × 30, icon 16).
 fn bar_icon(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
-    if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    // IconButton: 32 × 30, icon 16, Subtle
+    use w11ui::tokens as tk;
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(tk::ICON_BUTTON_W, tk::CONTROL_H),
+        egui::Sense::click(),
+    );
+    if let Some(f) = icons::subtle_fill(ui, &resp, false) {
+        ui.painter().rect_filled(rect, tk::RADIUS_MD, f);
     }
-    let c = match (icon, ui.visuals().dark_mode) {
-        (Icon::Refresh, true) => Color32::from_rgb(0x5F, 0xA8, 0xF2),
-        (Icon::Refresh, false) => Color32::from_rgb(0x1E, 0x6F, 0xC8),
-        _ => ui.visuals().text_color(),
-    };
-    icons::paint(
+    if resp.has_focus() {
+        tk::paint_focus(ui, rect, tk::RADIUS_MD);
+    }
+    let c = tk::colors(ui.visuals()).text_primary;
+    icons::paint_color(
         ui.painter(),
-        egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(tk::ICON_MD, tk::ICON_MD)),
         icon,
         c,
+        ui.visuals().dark_mode,
     );
     resp.on_hover_text(tip)
 }
 
 fn separator(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(9.0, 24.0), Sense::hover());
+    // 1 × 16 between groups, 6 from each side with the 2 of item spacing
+    let (r, _) = ui.allocate_exact_size(vec2(9.0, 16.0), Sense::hover());
     ui.painter().vline(
         r.center().x,
-        r.y_range().shrink(3.0),
+        r.y_range(),
         Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
     );
 }
@@ -503,12 +510,13 @@ fn branch_tree(
         let remote = b.remote;
         let icon: RowPaint = Box::new(move |ui: &Ui, r: Rect, c: Color32| {
             let r = r.translate(vec2(indent, 0.0));
+            let dark = ui.visuals().dark_mode;
             if head {
-                gicons::paint(ui.painter(), r, G::Branch, gicons::accent(ui, G::Branch))
+                gicons::paint_color(ui.painter(), r, G::Branch, c, dark)
             } else if remote {
-                gicons::paint(ui.painter(), r, G::Cloud, c)
+                gicons::paint_color(ui.painter(), r, G::Cloud, c, dark)
             } else {
-                gicons::paint(ui.painter(), r, G::Branch, c)
+                gicons::paint_color(ui.painter(), r, G::Branch, c, dark)
             }
         });
         let leaf = parts[depth];
@@ -527,7 +535,7 @@ fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         info_bar(
             ui,
             format!("op-{}", tab.id),
-            Color32::from_rgb(0xE0, 0xA0, 0x20),
+            w11ui::tokens::colors(ui.visuals()).warning,
             |ui| {
                 let text = if conflicts > 0 {
                     tr!("banner.conflicts", op = op.verb(), n = conflicts)
@@ -536,19 +544,31 @@ fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 };
                 ui.label(text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(tr!("banner.abort")).clicked() {
+                    if ui
+                        .add(w11ui::button::standard(tr!("banner.abort")))
+                        .clicked()
+                    {
                         out.push(UiAct::Git(GitAct::Abort));
                     }
-                    if conflicts > 0 && ui.button(tr!("banner.resolve")).clicked() {
+                    if conflicts > 0
+                        && ui
+                            .add(w11ui::button::standard(tr!("banner.resolve")))
+                            .clicked()
+                    {
                         out.push(UiAct::Conflicts);
                     }
                     if op != crate::git::InProgress::Merge
-                        && ui.button(tr!("banner.skip")).clicked()
+                        && ui
+                            .add(w11ui::button::standard(tr!("banner.skip")))
+                            .clicked()
                     {
                         out.push(UiAct::Git(GitAct::Skip));
                     }
                     if ui
-                        .add_enabled(conflicts == 0, egui::Button::new(tr!("banner.continue")))
+                        .add_enabled(
+                            conflicts == 0,
+                            w11ui::button::standard(tr!("banner.continue")),
+                        )
                         .clicked()
                     {
                         out.push(UiAct::Git(GitAct::Continue));
@@ -563,7 +583,7 @@ fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         info_bar(
             ui,
             format!("err-{}", tab.id),
-            Color32::from_rgb(0xD1, 0x34, 0x38),
+            w11ui::tokens::colors(ui.visuals()).danger,
             |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if icons::button(ui, Icon::Close, &tr!("banner.dismiss"), false).clicked() {
@@ -590,12 +610,7 @@ fn banners(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
 
 fn info_bar(ui: &mut Ui, id: String, color: Color32, add: impl FnOnce(&mut Ui)) {
     egui::Panel::top(id)
-        .frame(
-            egui::Frame::new()
-                .fill(color.gamma_multiply(0.16))
-                .stroke(Stroke::new(1.0, color.gamma_multiply(0.5)))
-                .inner_margin(egui::Margin::symmetric(10, 6)),
-        )
+        .frame(w11ui::tokens::infobar_frame(ui.visuals(), color, false))
         .show_separator_line(false)
         .show(ui, |ui| {
             ui.horizontal(|ui| add(ui));
@@ -714,7 +729,9 @@ fn branch_merge_items(ui: &mut Ui, name: &str, head: &str, out: &mut Vec<UiAct>)
     }
     if ctxmenu::row(
         ui,
-        Some(&|ui: &Ui, r: Rect, c: Color32| gicons::paint(ui.painter(), r, G::Merge, c)),
+        Some(&|ui: &Ui, r: Rect, c: Color32| {
+            gicons::paint_color(ui.painter(), r, G::Merge, c, ui.visuals().dark_mode)
+        }),
         &tr!("menu.merge_into", name = name, into = head),
         "",
         true,
@@ -992,12 +1009,14 @@ fn file_row(
     selected: bool,
     button: Option<(Icon, String)>,
 ) -> (egui::Response, bool) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), w11ui::tokens::ROW_H),
+        Sense::click(),
+    );
     let mut hit = false;
     if ui.is_rect_visible(rect) {
-        let v = ui.style().interact_selectable(&resp, selected);
-        if selected || resp.hovered() {
-            ui.painter().rect_filled(rect, 4.0, v.weak_bg_fill);
+        if let Some(f) = content_row_fill(ui, &resp, selected) {
+            ui.painter().rect_filled(rect, w11ui::tokens::RADIUS_MD, f);
         }
         let ext = path
             .rsplit_once('.')
@@ -1062,15 +1081,18 @@ fn file_row(
                     Sense::click(),
                 )
                 .on_hover_text(tip);
-            if b.hovered() {
-                ui.painter()
-                    .rect_filled(br, 4.0, ui.visuals().widgets.hovered.bg_fill);
+            if let Some(f) = icons::subtle_fill(ui, &b, false) {
+                ui.painter().rect_filled(br, w11ui::tokens::RADIUS_SM, f);
             }
-            icons::paint(
+            icons::paint_color(
                 ui.painter(),
-                br.shrink(5.0),
+                Rect::from_center_size(
+                    br.center(),
+                    vec2(w11ui::tokens::ICON_SM, w11ui::tokens::ICON_SM),
+                ),
                 icon,
-                ui.visuals().text_color(),
+                w11ui::tokens::colors(ui.visuals()).text_primary,
+                ui.visuals().dark_mode,
             );
             hit = b.clicked();
         }
@@ -1168,8 +1190,8 @@ fn diff_pane(
     }
     let Some((raw, d)) = &tab.diff else {
         if tab.diff_key.is_some() {
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| ui.spinner());
+            ui.add_space(w11ui::tokens::SPACE_48 - 8.0);
+            ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_LG)));
         }
         return None;
     };
@@ -1226,7 +1248,20 @@ fn empty_note(ui: &mut Ui, text: &str) {
 // History
 
 const LANE_W: f32 = 14.0;
-const ROW_H: f32 = 26.0;
+/// A log row (Table): 28.
+const ROW_H: f32 = w11ui::tokens::ROW_H;
+
+/// ListRow / Table in content: hover `subtle_hover`, selected `accent_tint`.
+pub fn content_row_fill(ui: &Ui, resp: &egui::Response, selected: bool) -> Option<Color32> {
+    let c = w11ui::tokens::colors(ui.visuals());
+    if selected {
+        Some(c.accent_tint)
+    } else if resp.hovered() {
+        Some(c.subtle_hover)
+    } else {
+        None
+    }
+}
 
 fn lane_color(i: usize, dark: bool) -> Color32 {
     const D: [Color32; 8] = [
@@ -1255,23 +1290,19 @@ fn lane_color(i: usize, dark: bool) -> Color32 {
 /// A small toggle inside a search field (".*", "Cc"), 20×20 as OpenGit's.
 fn toggle(ui: &mut Ui, on: &mut bool, text: &str, tip: &str) -> bool {
     let (rect, r) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-    let dark = ui.visuals().dark_mode;
     if *on {
-        let fill = if dark {
-            Color32::from_rgb(0x2e, 0x4d, 0x89)
-        } else {
-            Color32::from_rgb(0xd0, 0xdf, 0xfe)
-        };
+        // on: subtle_selected, as every toggled button
+        let fill = w11ui::tokens::colors(ui.visuals()).subtle_selected;
         ui.painter().rect_filled(rect, 4.0, fill);
     } else if r.hovered() {
         ui.painter()
-            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            .rect_filled(rect, 4.0, w11ui::tokens::colors(ui.visuals()).subtle_hover);
     }
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
-        egui::FontId::monospace(11.0),
+        egui::FontId::monospace(w11ui::tokens::TEXT_CAPTION),
         if *on {
             ui.visuals().strong_text_color()
         } else {
@@ -1292,24 +1323,19 @@ pub fn filter_button(ui: &mut Ui, text: &str, active: bool) -> (egui::Response, 
     let g = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
-    let tail = if active { 18.0 } else { 6.0 + 12.0 + 6.0 };
+    // compact control (24): 8 + text + 6 + chevron 10 + 8; set filter: accent tint + ×
+    use w11ui::tokens as tk;
+    // the × of a set filter takes the chevron's place
+    let tail = 6.0 + 10.0 + 8.0;
     let w = (8.0 + g.size().x).min(220.0) + tail;
-    let (rect, r) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
-    let dark = ui.visuals().dark_mode;
-    if active {
-        let fill = if dark {
-            Color32::from_rgb(0x2e, 0x4d, 0x89)
-        } else {
-            Color32::from_rgb(0xd0, 0xdf, 0xfe)
-        };
-        ui.painter().rect_filled(rect, 4.0, fill);
-    } else if r.hovered() {
-        let hover = if dark {
-            Color32::from_white_alpha(23)
-        } else {
-            Color32::from_black_alpha(18)
-        };
-        ui.painter().rect_filled(rect, 4.0, hover);
+    let (rect, r) = ui.allocate_exact_size(vec2(w, tk::CONTROL_H_COMPACT), Sense::click());
+    let c = tk::colors(ui.visuals());
+    // a set filter is "on": subtle_selected, as every toggled button
+    if let Some(f) = w11ui::icons::subtle_fill(ui, &r, active) {
+        ui.painter().rect_filled(rect, tk::RADIUS_SM, f);
+    }
+    if r.has_focus() {
+        tk::paint_focus(ui, rect, tk::RADIUS_SM);
     }
     let text_rect = Rect::from_min_max(
         pos2(rect.min.x + 8.0, rect.min.y),
@@ -1328,11 +1354,14 @@ pub fn filter_button(ui: &mut Ui, text: &str, active: bool) -> (egui::Response, 
     let icon_c = ui.visuals().text_color().gamma_multiply(0.85);
     let mut cleared = false;
     if active {
-        let xr = Rect::from_center_size(pos2(rect.max.x - 10.0, rect.center().y), vec2(14.0, 18.0));
+        let xr = Rect::from_center_size(pos2(rect.max.x - 13.0, rect.center().y), vec2(18.0, 18.0));
         let x = ui.interact(xr, r.id.with("clear"), Sense::click());
+        if x.hovered() {
+            ui.painter().rect_filled(xr, tk::RADIUS_SM, c.subtle_hover);
+        }
         icons::paint(
             ui.painter(),
-            Rect::from_center_size(xr.center(), vec2(9.0, 9.0)),
+            Rect::from_center_size(xr.center(), vec2(10.0, 10.0)),
             Icon::Close,
             if x.hovered() {
                 ui.visuals().strong_text_color()
@@ -1344,7 +1373,7 @@ pub fn filter_button(ui: &mut Ui, text: &str, active: bool) -> (egui::Response, 
     } else {
         icons::paint(
             ui.painter(),
-            Rect::from_center_size(pos2(rect.max.x - 12.0, rect.center().y), vec2(11.0, 11.0)),
+            Rect::from_center_size(pos2(rect.max.x - 13.0, rect.center().y), vec2(10.0, 10.0)),
             Icon::ChevronDown,
             icon_c,
         );
@@ -1387,10 +1416,7 @@ fn author_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
     let id = tab.id.clone();
     let cleared = filter_box(ui, ("log_user", &id), text, active, 105.0, |ui| {
         ui.set_min_width(220.0);
-        if ui
-            .selectable_label(tab.log_authors.is_empty(), tr!("log.user_any"))
-            .clicked()
-        {
+        if w11ui::check::option(ui, tab.log_authors.is_empty(), tr!("log.user_any")).clicked() {
             tab.log_authors.clear();
             changed = true;
         }
@@ -1404,7 +1430,7 @@ fn author_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
         }
         for a in tab.authors.clone() {
             let mut on = tab.log_authors.contains(&a);
-            if ui.checkbox(&mut on, &a).changed() {
+            if w11ui::check::checkbox(ui, &mut on, &a).changed() {
                 if on {
                     tab.log_authors.push(a);
                 } else {
@@ -1441,7 +1467,9 @@ fn date_filter(ui: &mut Ui, tab: &mut RepoTab) -> bool {
     let cleared = filter_box(ui, ("log_date", &id), text, active, 105.0, |ui| {
         ui.set_min_width(220.0);
         for d in DateRange::ALL {
-            if ui.selectable_label(tab.log_dates == d, d.label()).clicked() && tab.log_dates != d {
+            if w11ui::check::option(ui, tab.log_dates == d, d.label()).clicked()
+                && tab.log_dates != d
+            {
                 tab.log_dates = d;
                 changed = d != DateRange::Custom
                     || !(tab.log_since.trim().is_empty() && tab.log_until.trim().is_empty());
@@ -1503,18 +1531,24 @@ fn path_filter(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) -> bool {
         w11ui::textinput::field(ui, &r, &v);
         let enter = r.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
-            if ui.button(tr!("log.pick_file")).clicked() {
+            if ui
+                .add(w11ui::button::standard(tr!("log.pick_file")))
+                .clicked()
+            {
                 out.push(UiAct::PickLogPath { folder: false });
                 ui.close();
             }
-            if ui.button(tr!("log.pick_folder")).clicked() {
+            if ui
+                .add(w11ui::button::standard(tr!("log.pick_folder")))
+                .clicked()
+            {
                 out.push(UiAct::PickLogPath { folder: true });
                 ui.close();
             }
         });
         ui.separator();
         ui.horizontal(|ui| {
-            if ui.button(tr!("log.apply")).clicked() || enter {
+            if ui.add(w11ui::button::standard(tr!("log.apply"))).clicked() || enter {
                 let p = v.trim().trim_start_matches("./").to_owned();
                 tab.log_path = Some(p).filter(|p| !p.is_empty());
                 changed = true;
@@ -1523,7 +1557,7 @@ fn path_filter(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) -> bool {
             if ui
                 .add_enabled(
                     tab.log_path.is_some(),
-                    egui::Button::new(tr!("log.all_files")),
+                    w11ui::button::standard(tr!("log.all_files")),
                 )
                 .clicked()
             {
@@ -1551,16 +1585,21 @@ fn view_options(ui: &mut Ui, tab: &RepoTab) -> bool {
     let _ = tab;
     let mut o = crate::prefs::log_view();
     let before = o;
-    let (rect, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-    if r.hovered() {
-        ui.painter()
-            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    // IconButton: 32 × 30, icon 16, Subtle, two tones
+    use w11ui::tokens as tk;
+    let (rect, r) = ui.allocate_exact_size(vec2(tk::ICON_BUTTON_W, tk::CONTROL_H), Sense::click());
+    if let Some(f) = icons::subtle_fill(ui, &r, false) {
+        ui.painter().rect_filled(rect, tk::RADIUS_MD, f);
     }
-    icons::paint(
+    if r.has_focus() {
+        tk::paint_focus(ui, rect, tk::RADIUS_MD);
+    }
+    icons::paint_color(
         ui.painter(),
-        Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
+        Rect::from_center_size(rect.center(), vec2(tk::ICON_MD, tk::ICON_MD)),
         Icon::Eye,
-        ui.visuals().text_color(),
+        tk::colors(ui.visuals()).text_primary,
+        ui.visuals().dark_mode,
     );
     let r = r.on_hover_text(tr!("log.view"));
     egui::Popup::menu(&r)
@@ -1580,9 +1619,9 @@ fn view_options(ui: &mut Ui, tab: &RepoTab) -> bool {
                     .small()
                     .color(ui.visuals().weak_text_color()),
             );
-            ui.checkbox(&mut o.author, tr!("log.col_author"));
-            ui.checkbox(&mut o.date, tr!("log.col_date"));
-            ui.checkbox(&mut o.hash, tr!("log.col_hash"));
+            w11ui::check::checkbox(ui, &mut o.author, tr!("log.col_author"));
+            w11ui::check::checkbox(ui, &mut o.date, tr!("log.col_date"));
+            w11ui::check::checkbox(ui, &mut o.hash, tr!("log.col_hash"));
         });
     if o != before {
         crate::prefs::set_log_view(o);
@@ -1661,9 +1700,8 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
                 || sel2.as_deref() == Some(c.hash.as_str());
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-            let v = ui.style().interact_selectable(&resp, selected);
-            if selected || resp.hovered() {
-                ui.painter().rect_filled(rect, 4.0, v.weak_bg_fill);
+            if let Some(f) = content_row_fill(ui, &resp, selected) {
+                ui.painter().rect_filled(rect, w11ui::tokens::RADIUS_MD, f);
             }
             let p = ui.painter().with_clip_rect(rect);
             let x0 = rect.min.x + 6.0;
@@ -1747,27 +1785,31 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             let sp = p.with_clip_rect(subj_clip);
             for r in &c.refs {
                 let (text, kind) = ref_badge(r, cur_branch.as_deref(), &tab.refs.remotes);
-                let g = sp.layout_no_wrap(text, small.clone(), ui.visuals().text_color());
-                let br = Rect::from_min_size(pos2(x, mid - 9.0), vec2(g.size().x + 12.0, 18.0));
+                // Badge (text label): 24 high, 10 each side, round, ground = label colour
+                // × 0.16 light / 0.24 dark, bold text in the label colour. The colours keep their
+                // meaning in the whole family: purple = branch, blue = remote, green = tag.
+                let [green, _, blue, purple, _] = w11ui::tokens::labels(dark);
                 let col = match kind {
-                    Badge::Head => w11ui::style::accent(ui.visuals()),
-                    Badge::Local => gicons::accent(ui, G::Branch),
-                    Badge::Remote => lane_color(6, dark),
-                    Badge::Tag => gicons::accent(ui, G::Tag),
+                    Badge::Head | Badge::Local => purple,
+                    Badge::Remote => blue,
+                    Badge::Tag => green,
                 };
-                sp.rect_filled(br, 9.0, col.gamma_multiply(0.18));
-                sp.rect_stroke(
+                let bold = egui::FontId::new(small.size, egui::FontFamily::Name("bold".into()));
+                let bold = if ui.fonts_mut(|f| f.families().contains(&bold.family)) {
+                    bold
+                } else {
+                    small.clone()
+                };
+                let g = sp.layout_no_wrap(text, bold, col);
+                let h = w11ui::tokens::CONTROL_H_COMPACT;
+                let br = Rect::from_min_size(pos2(x, mid - h / 2.0), vec2(g.size().x + 20.0, h));
+                sp.rect_filled(
                     br,
-                    9.0,
-                    Stroke::new(1.0, col.gamma_multiply(0.7)),
-                    egui::StrokeKind::Inside,
+                    h / 2.0,
+                    col.gamma_multiply(if dark { 0.24 } else { 0.16 }),
                 );
-                sp.galley(
-                    pos2(br.min.x + 6.0, mid - g.size().y / 2.0),
-                    g,
-                    ui.visuals().text_color(),
-                );
-                x = br.max.x + 4.0;
+                sp.galley(pos2(br.min.x + 10.0, mid - g.size().y / 2.0), g, col);
+                x = br.max.x + w11ui::tokens::SPACE_4;
             }
             let strong = if head.as_deref() == Some(c.hash.as_str()) {
                 ui.visuals().strong_text_color()
@@ -2136,35 +2178,6 @@ fn dir_groups(paths: &[&str]) -> Vec<(String, Vec<usize>)> {
     m.into_iter().collect()
 }
 
-/// A check box drawn in `r`: checked, not checked, or some (None).
-fn paint_check(ui: &Ui, r: Rect, state: Option<bool>, hovered: bool) {
-    let v = ui.visuals();
-    let accent = w11ui::style::accent(v);
-    match state {
-        Some(false) => {
-            let stroke = if hovered {
-                v.widgets.hovered.fg_stroke.color
-            } else {
-                v.weak_text_color()
-            };
-            ui.painter()
-                .rect_stroke(r, 3.0, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-        }
-        Some(true) => {
-            ui.painter().rect_filled(r, 3.0, accent);
-            icons::paint(ui.painter(), r.shrink(2.0), Icon::Check, Color32::WHITE);
-        }
-        None => {
-            ui.painter().rect_filled(r, 3.0, accent);
-            ui.painter().hline(
-                r.x_range().shrink(3.5),
-                r.center().y,
-                Stroke::new(1.6, Color32::WHITE),
-            );
-        }
-    }
-}
-
 /// The commit's message, hash, author, dates and parents.
 fn commit_info(ui: &mut Ui, d: &crate::git::CommitDetail, out: &mut Vec<UiAct>) {
     // OpenGit's message box: subject, body, then "hash author <email> on date"
@@ -2330,7 +2343,10 @@ fn compare_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
     let title = c.title();
     let mut close = false;
     header(ui, &title, |ui| {
-        if ui.button(tr!("blame.close")).clicked() {
+        if ui
+            .add(w11ui::button::standard(tr!("blame.close")))
+            .clicked()
+        {
             close = true;
         }
     });
@@ -2344,7 +2360,7 @@ fn compare_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         .resizable(true)
         .default_size(360.0)
         .size_range(220.0..=700.0)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
+        .frame(egui::Frame::new().inner_margin(w11ui::tokens::margin_sidebar()))
         .show(ui, |ui| {
             fill(ui);
             if let Some(c) = &mut tab.compare {
@@ -2374,7 +2390,10 @@ fn compare_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
 
 fn console_view(ui: &mut Ui, tab: &mut RepoTab) {
     header(ui, &tr!("console.title"), |ui| {
-        if ui.button(tr!("console.clear")).clicked() {
+        if ui
+            .add(w11ui::button::standard(tr!("console.clear")))
+            .clicked()
+        {
             tab.console.clear();
         }
     });
@@ -2391,9 +2410,9 @@ fn console_view(ui: &mut Ui, tab: &mut RepoTab) {
             ui.spacing_mut().item_spacing.y = 2.0;
             for r in &tab.console {
                 let col = if r.ok {
-                    w11ui::style::accent(ui.visuals())
+                    w11ui::tokens::colors(ui.visuals()).success
                 } else {
-                    Color32::from_rgb(0xE0, 0x50, 0x50)
+                    w11ui::tokens::colors(ui.visuals()).danger
                 };
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);

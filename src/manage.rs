@@ -10,18 +10,17 @@ use crate::git::{self, Worktree};
 use crate::ops::GitAct;
 use crate::patch::How;
 
-const RED: Color32 = Color32::from_rgb(0xD1, 0x34, 0x38);
+fn red(ui: &Ui) -> Color32 {
+    w11ui::tokens::colors(ui.visuals()).danger
+}
 
 fn accent_button(ui: &mut Ui, text: String, enabled: bool) -> bool {
-    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE))
-        .fill(w11ui::style::accent(ui.visuals()));
-    ui.add_enabled(enabled, b).clicked()
+    ui.add_enabled(enabled, w11ui::button::accent(text).dialog())
+        .clicked()
 }
 
 fn danger_button(ui: &mut Ui, text: String) -> bool {
-    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE))
-        .fill(Color32::from_rgb(0xC4, 0x2B, 0x1C));
-    ui.add(b).clicked()
+    ui.add(w11ui::button::danger(text).dialog()).clicked()
 }
 
 fn field(ui: &mut Ui, v: &mut String, hint: &str, width: f32) {
@@ -151,9 +150,12 @@ impl WorktreeDlg {
             (ui.available_height() - 60.0).max(120.0)
         };
         egui::Frame::new()
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(4.0)
-            .inner_margin(6)
+            .stroke(egui::Stroke::new(
+                1.0,
+                w11ui::tokens::colors(ui.visuals()).stroke_divider,
+            ))
+            .corner_radius(w11ui::tokens::radius_md())
+            .inner_margin(w11ui::tokens::SPACE_8 as i8)
             .show(ui, |ui| {
                 ui.set_min_height(list_h);
                 egui::ScrollArea::vertical()
@@ -161,7 +163,7 @@ impl WorktreeDlg {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.rx.is_some() && self.list.is_empty() {
-                            ui.spinner();
+                            ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_SM));
                         }
                         for w in self.list.clone() {
                             ui.horizontal(|ui| {
@@ -189,7 +191,9 @@ impl WorktreeDlg {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if !w.main
                                         && !w.prunable
-                                        && ui.button(tr!("worktree.remove")).clicked()
+                                        && ui
+                                            .add(w11ui::button::standard(tr!("worktree.remove")))
+                                            .clicked()
                                     {
                                         self.removing = Some((w.path.clone(), false));
                                     }
@@ -199,7 +203,7 @@ impl WorktreeDlg {
                                         && ui
                                             .add_enabled(
                                                 !here,
-                                                egui::Button::new(tr!("worktree.open")),
+                                                w11ui::button::standard(tr!("worktree.open")),
                                             )
                                             .clicked()
                                     {
@@ -212,18 +216,21 @@ impl WorktreeDlg {
                     });
             });
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).small().color(RED));
+            ui.label(RichText::new(e).small().color(red(ui)));
         }
         if let Some((path, force)) = &mut self.removing {
             ui.add_space(4.0);
             ui.label(tr!("worktree.remove_text", path = path));
-            ui.checkbox(force, tr!("worktree.force"));
+            w11ui::check::checkbox(ui, force, tr!("worktree.force"));
             let mut done = None;
             ui.horizontal(|ui| {
                 if danger_button(ui, tr!("worktree.remove")) {
                     done = Some(true);
                 }
-                if ui.button(tr!("dialog.cancel")).clicked() {
+                if ui
+                    .add(w11ui::button::standard(tr!("dialog.cancel")).dialog())
+                    .clicked()
+                {
                     done = Some(false);
                 }
             });
@@ -275,7 +282,12 @@ impl WorktreeDlg {
                             .height(300.0)
                             .show_ui(ui, |ui| {
                                 for b in branches.iter().filter(|b| !used.contains(b)) {
-                                    ui.selectable_value(&mut self.existing, b.clone(), b);
+                                    w11ui::check::option_value(
+                                        ui,
+                                        &mut self.existing,
+                                        b.clone(),
+                                        b,
+                                    );
                                 }
                             });
                         if self.new_path.is_empty() || self.new_path == before {
@@ -288,13 +300,19 @@ impl WorktreeDlg {
             ui.horizontal(|ui| {
                 ui.label(tr!("worktree.folder"));
                 field(ui, &mut self.new_path, "", 330.0);
-                if ui.button(tr!("worktree.browse")).clicked() {
+                if ui
+                    .add(w11ui::button::standard(tr!("worktree.browse")))
+                    .clicked()
+                {
                     out = WorktreeOut::Browse;
                 }
             });
         }
         bottom(ui, |ui| {
-            if ui.button(tr!("dialog.close")).clicked() {
+            if ui
+                .add(w11ui::button::standard(tr!("dialog.close")).dialog())
+                .clicked()
+            {
                 out = WorktreeOut::Close;
             }
             if self.adding {
@@ -318,7 +336,10 @@ impl WorktreeDlg {
                         branch,
                     });
                 }
-                if ui.button(tr!("dialog.cancel")).clicked() {
+                if ui
+                    .add(w11ui::button::standard(tr!("dialog.cancel")).dialog())
+                    .clicked()
+                {
                     self.adding = false;
                 }
             } else {
@@ -328,7 +349,7 @@ impl WorktreeDlg {
                 }
                 let any_prunable = self.list.iter().any(|w| w.prunable);
                 if ui
-                    .add_enabled(any_prunable, egui::Button::new(tr!("worktree.prune")))
+                    .add_enabled(any_prunable, w11ui::button::standard(tr!("worktree.prune")))
                     .on_hover_text(tr!("worktree.prune_tip"))
                     .clicked()
                 {
@@ -420,9 +441,12 @@ impl RemoteDlg {
             }
         }
         egui::Frame::new()
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(4.0)
-            .inner_margin(4)
+            .stroke(egui::Stroke::new(
+                1.0,
+                w11ui::tokens::colors(ui.visuals()).stroke_divider,
+            ))
+            .corner_radius(w11ui::tokens::radius_md())
+            .inner_margin(w11ui::tokens::SPACE_8 as i8)
             .show(ui, |ui| {
                 ui.set_min_height(130.0);
                 egui::ScrollArea::vertical()
@@ -435,13 +459,7 @@ impl RemoteDlg {
                         let mut pick = None;
                         for (i, (n, u)) in self.list.iter().enumerate() {
                             let text = RichText::new(format!("{n}    {u}"));
-                            if ui
-                                .add(
-                                    egui::Button::selectable(self.sel == Some(i), text)
-                                        .min_size(egui::vec2(ui.available_width(), 24.0)),
-                                )
-                                .clicked()
-                            {
+                            if w11ui::check::option(ui, self.sel == Some(i), text).clicked() {
                                 pick = Some(i);
                             }
                         }
@@ -487,7 +505,10 @@ impl RemoteDlg {
                     self.removing = false;
                     out = RemoteOut::Git(GitAct::RemoteRemove(n.clone()));
                 }
-                if ui.button(tr!("dialog.cancel")).clicked() {
+                if ui
+                    .add(w11ui::button::standard(tr!("dialog.cancel")).dialog())
+                    .clicked()
+                {
                     self.removing = false;
                 }
             });
@@ -496,7 +517,10 @@ impl RemoteDlg {
         let url = self.url.trim().to_owned();
         let valid = !name.is_empty() && !url.is_empty() && !name.contains(char::is_whitespace);
         bottom(ui, |ui| {
-            if ui.button(tr!("dialog.close")).clicked() {
+            if ui
+                .add(w11ui::button::standard(tr!("dialog.close")).dialog())
+                .clicked()
+            {
                 out = RemoteOut::Close;
             }
             match self.sel.and_then(|i| self.list.get(i).cloned()) {
@@ -510,10 +534,13 @@ impl RemoteDlg {
                             url: (url != old_url).then(|| url.clone()),
                         });
                     }
-                    if ui.button(tr!("remote.remove")).clicked() {
+                    if ui
+                        .add(w11ui::button::standard(tr!("remote.remove")))
+                        .clicked()
+                    {
                         self.removing = true;
                     }
-                    if ui.button(tr!("remote.new")).clicked() {
+                    if ui.add(w11ui::button::standard(tr!("remote.new"))).clicked() {
                         self.select(None);
                     }
                 }
@@ -527,7 +554,7 @@ impl RemoteDlg {
                         });
                     }
                     if taken {
-                        ui.label(RichText::new(tr!("remote.taken")).small().color(RED));
+                        ui.label(RichText::new(tr!("remote.taken")).small().color(red(ui)));
                     }
                 }
             }
@@ -570,9 +597,12 @@ impl CreatePatchDlg {
         });
         let h = (ui.available_height() - 50.0).max(80.0);
         egui::Frame::new()
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(4.0)
-            .inner_margin(6)
+            .stroke(egui::Stroke::new(
+                1.0,
+                w11ui::tokens::colors(ui.visuals()).stroke_divider,
+            ))
+            .corner_radius(w11ui::tokens::radius_md())
+            .inner_margin(w11ui::tokens::SPACE_8 as i8)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(h)
@@ -584,7 +614,7 @@ impl CreatePatchDlg {
                             } else {
                                 p.clone()
                             };
-                            ui.checkbox(on, text);
+                            w11ui::check::checkbox(ui, on, text);
                         }
                     });
             });
@@ -595,11 +625,17 @@ impl CreatePatchDlg {
             .map(|f| (f.0.clone(), f.1))
             .collect();
         bottom(ui, |ui| {
-            if ui.button(tr!("dialog.cancel")).clicked() {
+            if ui
+                .add(w11ui::button::standard(tr!("dialog.cancel")).dialog())
+                .clicked()
+            {
                 out = CreateOut::Close;
             }
             if ui
-                .add_enabled(!chosen.is_empty(), egui::Button::new(tr!("patch.copy")))
+                .add_enabled(
+                    !chosen.is_empty(),
+                    w11ui::button::standard(tr!("patch.copy")),
+                )
                 .clicked()
             {
                 out = CreateOut::Make {
@@ -718,13 +754,13 @@ impl ApplyPatchDlg {
         match (&self.checked, self.rx.is_some(), empty) {
             (_, _, true) => {}
             (_, true, _) => {
-                ui.spinner();
+                ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_SM));
             }
             (Some(Ok(stat)), _, _) => {
                 ui.label(
                     RichText::new(tr!("patch.applies"))
                         .small()
-                        .color(Color32::from_rgb(0x2e, 0xa0, 0x43)),
+                        .color(w11ui::tokens::colors(ui.visuals()).success),
                 );
                 egui::ScrollArea::vertical()
                     .id_salt("patch_stat")
@@ -738,19 +774,22 @@ impl ApplyPatchDlg {
                     RichText::new(tr!("patch.does_not_apply"))
                         .small()
                         .strong()
-                        .color(RED),
+                        .color(red(ui)),
                 );
                 egui::ScrollArea::vertical()
                     .id_salt("patch_err")
                     .max_height(60.0)
                     .show(ui, |ui| {
-                        ui.label(RichText::new(e).monospace().small().color(RED));
+                        ui.label(RichText::new(e).monospace().small().color(red(ui)));
                     });
             }
             (None, _, _) => {}
         }
         bottom(ui, |ui| {
-            if ui.button(tr!("dialog.cancel")).clicked() {
+            if ui
+                .add(w11ui::button::standard(tr!("dialog.cancel")).dialog())
+                .clicked()
+            {
                 out = ApplyOut::Close;
             }
             // `am --3way` may still manage what the plain check refused

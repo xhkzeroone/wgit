@@ -165,8 +165,8 @@ commit:
   options: "Tuỳ chọn commit"
   message: "Commit message"
   commit_push: "Commit và Push…"
-  amend_push: "Amend và Push…"
-  amend_commit: "Amend commit"
+  amend_push: "Amend & Push…"
+  amend_commit: "Amend"
   commit: "Commit"
   amend: Sửa commit trước (amend)
   signoff: Sign-off

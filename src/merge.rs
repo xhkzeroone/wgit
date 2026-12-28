@@ -292,12 +292,7 @@ impl Merge {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(12.0);
-                    let apply = egui::Button::new(tr!("merge.apply"));
-                    let apply = if left == 0 {
-                        apply.fill(w11ui::style::accent(ui.visuals()))
-                    } else {
-                        apply
-                    };
+                    let apply = w11ui::button::primary_if(left == 0, tr!("merge.apply"));
                     if ui
                         .add_enabled(left == 0, apply)
                         .on_disabled_hover_text(tr!("merge.apply_disabled"))
@@ -306,7 +301,10 @@ impl Merge {
                     {
                         out = MergeOut::Apply(t);
                     }
-                    if ui.button(tr!("merge.cancel")).clicked() {
+                    if ui
+                        .add(w11ui::button::standard(tr!("merge.cancel")).dialog())
+                        .clicked()
+                    {
                         out = MergeOut::Close;
                     }
                 });
@@ -345,15 +343,19 @@ impl Merge {
                     ),
                     _ => continue,
                 };
-                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 22.0), layout, |ui| {
-                    ui.add_space(4.0);
-                    if ui
-                        .add_enabled(left > 0, egui::Button::new(label).small())
-                        .clicked()
-                    {
-                        all = Some(pick);
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), w11ui::tokens::CONTROL_H_COMPACT),
+                    layout,
+                    |ui| {
+                        ui.add_space(4.0);
+                        if ui
+                            .add_enabled(left > 0, w11ui::button::standard(label).compact())
+                            .clicked()
+                        {
+                            all = Some(pick);
+                        }
+                    },
+                );
             }
         });
         if let Some(p) = all {

@@ -1,7 +1,7 @@
 //! The interactive rebase dialog: one row per commit, newest at the top as in History.
 //! Each row gets an action; rows move with drag and drop or Alt+Up/Down.
 
-use egui::{Align, Color32, Key, Layout, RichText, Sense, Ui};
+use egui::{Align, Key, Layout, RichText, Sense, Ui};
 
 use crate::rewrite::{Action, Entry, check};
 
@@ -103,7 +103,12 @@ impl RebaseDlg {
                                         .width(110.0)
                                         .show_ui(ui, |ui| {
                                             for a in Action::ALL {
-                                                ui.selectable_value(&mut e.action, a, a.label());
+                                                w11ui::check::option_value(
+                                                    ui,
+                                                    &mut e.action,
+                                                    a,
+                                                    a.label(),
+                                                );
                                             }
                                         });
                                     ui.label(
@@ -180,11 +185,13 @@ impl RebaseDlg {
         let problem = check(&todo);
         ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(tr!("dialog.cancel")).clicked() {
+                if ui
+                    .add(w11ui::button::standard(tr!("dialog.cancel")).dialog())
+                    .clicked()
+                {
                     out = RebaseOut::Cancel;
                 }
-                let b = egui::Button::new(RichText::new(tr!("rebase.start")).color(Color32::WHITE))
-                    .fill(w11ui::style::accent(ui.visuals()));
+                let b = w11ui::button::accent(tr!("rebase.start")).dialog();
                 if ui
                     .add_enabled(problem.is_none(), b)
                     .on_hover_text("Ctrl+Enter")
@@ -197,7 +204,7 @@ impl RebaseDlg {
                     ui.label(
                         RichText::new(p)
                             .small()
-                            .color(Color32::from_rgb(0xD1, 0x34, 0x38)),
+                            .color(w11ui::tokens::colors(ui.visuals()).danger),
                     );
                 }
             });

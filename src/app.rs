@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Key, Modifiers, RichText, Ui, vec2};
+use egui::{Key, Modifiers, RichText, Ui, vec2};
 use w11ui::dnd::{Dnd, DndEvent};
 use w11ui::icons::Icon;
 use w11ui::tabdrag::{Outcome, TabDrag};
@@ -1225,12 +1225,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
-                    .inner_margin(egui::Margin {
-                        left: 6,
-                        right: 6,
-                        top: 2,
-                        bottom: 2,
-                    }),
+                    .inner_margin(w11ui::tokens::margin_bar()),
             )
             .show_separator_line(false)
             .show(ui, |ui| {
@@ -1606,7 +1601,11 @@ impl App {
                                     .fit_to_exact_size(vec2(72.0, 72.0)),
                             );
                             ui.add_space(8.0);
-                            ui.label(RichText::new(tr!("app.name")).size(26.0).strong());
+                            ui.label(
+                                RichText::new(tr!("app.name"))
+                                    .size(w11ui::tokens::TEXT_DISPLAY)
+                                    .strong(),
+                            );
                             ui.label(
                                 RichText::new(tr!("welcome.subtitle"))
                                     .color(ui.visuals().weak_text_color()),
@@ -1754,9 +1753,12 @@ impl App {
                 ui.add_space(6.0);
                 let list_h = (ui.available_height() - 74.0).max(120.0);
                 egui::Frame::new()
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                    .corner_radius(4.0)
-                    .inner_margin(4)
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        w11ui::tokens::colors(ui.visuals()).stroke_divider,
+                    ))
+                    .corner_radius(w11ui::tokens::radius_md())
+                    .inner_margin(w11ui::tokens::SPACE_8 as i8)
                     .show(ui, |ui| {
                         ui.set_min_height(list_h);
                         egui::ScrollArea::vertical()
@@ -1764,29 +1766,15 @@ impl App {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
-                                let red = if ui.visuals().dark_mode {
-                                    Color32::from_rgb(0xF0, 0x76, 0x6E)
-                                } else {
-                                    Color32::from_rgb(0xC4, 0x2B, 0x1C)
-                                };
+                                let red = w11ui::tokens::colors(ui.visuals()).danger;
                                 for (i, p) in files.iter().enumerate() {
                                     let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
                                     let (rect, resp) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), 24.0),
+                                        vec2(ui.available_width(), w11ui::tokens::ROW_H),
                                         egui::Sense::click(),
                                     );
-                                    if i == sel {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            4.0,
-                                            ui.visuals().selection.bg_fill,
-                                        );
-                                    } else if resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            4.0,
-                                            ui.visuals().widgets.hovered.weak_bg_fill,
-                                        );
+                                    if let Some(f) = views::content_row_fill(ui, &resp, i == sel) {
+                                        ui.painter().rect_filled(rect, w11ui::tokens::RADIUS_MD, f);
                                     }
                                     let ir = egui::Rect::from_center_size(
                                         egui::pos2(rect.min.x + 14.0, rect.center().y),
@@ -1833,28 +1821,33 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr!("conflicts.close")).clicked() {
+                        if ui
+                            .add(w11ui::button::standard(tr!("conflicts.close")))
+                            .clicked()
+                        {
                             res = Do::Close;
                         }
                         let cur = files.get(sel).cloned();
                         let some = cur.is_some() && !busy;
-                        let merge = egui::Button::new(tr!("conflicts.merge"));
-                        let merge = if files.is_empty() {
-                            merge
-                        } else {
-                            merge.fill(w11ui::style::accent(ui.visuals()))
-                        };
+                        let merge =
+                            w11ui::button::primary_if(!files.is_empty(), tr!("conflicts.merge"));
                         if ui.add_enabled(some, merge).clicked() {
                             res = Do::Merge(cur.clone().unwrap_or_default());
                         }
                         if ui
-                            .add_enabled(some, egui::Button::new(tr!("conflicts.accept_theirs")))
+                            .add_enabled(
+                                some,
+                                w11ui::button::standard(tr!("conflicts.accept_theirs")),
+                            )
                             .clicked()
                         {
                             res = Do::Git(GitAct::Theirs(cur.iter().cloned().collect()));
                         }
                         if ui
-                            .add_enabled(some, egui::Button::new(tr!("conflicts.accept_yours")))
+                            .add_enabled(
+                                some,
+                                w11ui::button::standard(tr!("conflicts.accept_yours")),
+                            )
                             .clicked()
                         {
                             res = Do::Git(GitAct::Ours(cur.iter().cloned().collect()));
@@ -1868,8 +1861,7 @@ impl App {
                             } else {
                                 (tr!("conflicts.continue", op = op.verb()), false)
                             };
-                            let b =
-                                egui::Button::new(label).fill(w11ui::style::accent(ui.visuals()));
+                            let b = w11ui::button::accent(label);
                             if ui.add_enabled(!busy, b).clicked() {
                                 res = if merge {
                                     Do::Commit
@@ -1926,7 +1918,11 @@ impl App {
                                 .fit_to_exact_size(vec2(72.0, 72.0)),
                         );
                         ui.add_space(6.0);
-                        ui.label(RichText::new(tr!("app.name")).size(20.0).strong());
+                        ui.label(
+                            RichText::new(tr!("app.name"))
+                                .size(w11ui::tokens::TEXT_TITLE)
+                                .strong(),
+                        );
                         ui.label(tr!("about.version", v = env!("CARGO_PKG_VERSION")));
                         ui.add_space(6.0);
                         ui.label(tr!("about.desc"));
@@ -2109,7 +2105,9 @@ impl App {
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(&text).wrap());
                         ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
-                            if ui.button(tr!("dialog.ok")).clicked()
+                            if ui
+                                .add(w11ui::button::standard(tr!("dialog.ok")).dialog())
+                                .clicked()
                                 || ui.input(|i| i.key_pressed(Key::Enter))
                             {
                                 ok = true;
@@ -2137,13 +2135,16 @@ impl App {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.button(tr!("dialog.cancel")).clicked() {
+                                        if ui
+                                            .add(
+                                                w11ui::button::standard(tr!("dialog.cancel"))
+                                                    .dialog(),
+                                            )
+                                            .clicked()
+                                        {
                                             answer = Some(false);
                                         }
-                                        let b = egui::Button::new(
-                                            RichText::new(&yes).color(Color32::WHITE),
-                                        )
-                                        .fill(Color32::from_rgb(0xC4, 0x2B, 0x1C));
+                                        let b = w11ui::button::danger(&yes).dialog();
                                         if ui.add(b).clicked() {
                                             answer = Some(true);
                                         }
@@ -2217,18 +2218,20 @@ impl App {
                         }
                     }
                     if let Some((label, c)) = &mut p.check {
-                        ui.checkbox(c, label.as_str());
+                        w11ui::check::checkbox(ui, c, label.as_str());
                     }
                     let valid = p.value.as_ref().is_none_or(|v| {
                         !v.trim().is_empty() || matches!(p.kind, PromptKind::Stash)
                     });
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(tr!("dialog.cancel")).clicked() {
+                            if ui
+                                .add(w11ui::button::standard(tr!("dialog.cancel")).dialog())
+                                .clicked()
+                            {
                                 answer = Some(false);
                             }
-                            let b = egui::Button::new(RichText::new(&p.yes).color(Color32::WHITE))
-                                .fill(w11ui::style::accent(ui.visuals()));
+                            let b = w11ui::button::accent(&p.yes).dialog();
                             if ui.add_enabled(valid, b).clicked() || (valid && enter) {
                                 answer = Some(true);
                             }
@@ -2283,7 +2286,10 @@ impl App {
                                     egui::TextEdit::singleline(&mut c.parent)
                                         .desired_width(ui.available_width() - 90.0),
                                 );
-                                if ui.button(tr!("dialog.browse")).clicked() {
+                                if ui
+                                    .add(w11ui::button::standard(tr!("dialog.browse")).dialog())
+                                    .clicked()
+                                {
                                     browse = true;
                                 }
                             });
@@ -2299,7 +2305,7 @@ impl App {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(e)
-                                        .color(Color32::from_rgb(0xD1, 0x34, 0x38))
+                                        .color(w11ui::tokens::colors(ui.visuals()).danger)
                                         .small(),
                                 )
                                 .wrap(),
@@ -2309,19 +2315,19 @@ impl App {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button(tr!("dialog.cancel")).clicked() {
+                                    if ui
+                                        .add(w11ui::button::standard(tr!("dialog.cancel")).dialog())
+                                        .clicked()
+                                    {
                                         answer = Some(false);
                                     }
-                                    let b = egui::Button::new(
-                                        RichText::new(tr!("dialog.clone_button"))
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(w11ui::style::accent(ui.visuals()));
+                                    let b =
+                                        w11ui::button::accent(tr!("dialog.clone_button")).dialog();
                                     if ui.add_enabled(!busy && target.is_some(), b).clicked() {
                                         answer = Some(true);
                                     }
                                     if busy {
-                                        ui.spinner();
+                                        ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_SM));
                                         ui.label(tr!("dialog.cloning"));
                                     }
                                 },
