@@ -1016,7 +1016,11 @@ fn file_row(
     let mut hit = false;
     if ui.is_rect_visible(rect) {
         if let Some(f) = content_row_fill(ui, &resp, selected) {
-            ui.painter().rect_filled(rect, w11ui::tokens::RADIUS_MD, f);
+            ui.painter().rect_filled(
+                w11ui::tokens::row_fill_rect(rect),
+                w11ui::tokens::RADIUS_MD,
+                f,
+            );
         }
         let ext = path
             .rsplit_once('.')
@@ -1701,7 +1705,11 @@ fn commit_list(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
             if let Some(f) = content_row_fill(ui, &resp, selected) {
-                ui.painter().rect_filled(rect, w11ui::tokens::RADIUS_MD, f);
+                ui.painter().rect_filled(
+                    w11ui::tokens::row_fill_rect(rect),
+                    w11ui::tokens::RADIUS_MD,
+                    f,
+                );
             }
             let p = ui.painter().with_clip_rect(rect);
             let x0 = rect.min.x + 6.0;

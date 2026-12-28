@@ -1774,7 +1774,11 @@ impl App {
                                         egui::Sense::click(),
                                     );
                                     if let Some(f) = views::content_row_fill(ui, &resp, i == sel) {
-                                        ui.painter().rect_filled(rect, w11ui::tokens::RADIUS_MD, f);
+                                        ui.painter().rect_filled(
+                                            w11ui::tokens::row_fill_rect(rect),
+                                            w11ui::tokens::RADIUS_MD,
+                                            f,
+                                        );
                                     }
                                     let ir = egui::Rect::from_center_size(
                                         egui::pos2(rect.min.x + 14.0, rect.center().y),

@@ -388,6 +388,10 @@ fn header_tab(ui: &mut Ui, text: &str, on: bool) -> egui::Response {
 }
 
 /// The header of a tool window: its tabs on the left, buttons on the right.
+/// Bottom tool window (Git, Terminal) at its least: header 40, then the branch pane's seven
+/// tool buttons one above the other (30 each, 2 apart, 4 above and below), all whole.
+const GIT_WINDOW_MIN_H: f32 = 40.0 + 4.0 + 7.0 * 30.0 + 6.0 * 2.0 + 4.0 + 8.0;
+
 fn tw_header(
     ui: &mut Ui,
     id: (&str, &str),
@@ -458,10 +462,11 @@ fn tree_row(
     // chevron 10 then 6 to the icon (a leaf keeps the chevron's place)
     use w11ui::tokens as tk;
     if selected {
-        ui.painter().rect_filled(rect, tk::RADIUS_MD, sel_fill(ui));
+        ui.painter()
+            .rect_filled(tk::row_fill_rect(rect), tk::RADIUS_MD, sel_fill(ui));
     } else if out.resp.hovered() {
         ui.painter()
-            .rect_filled(rect, tk::RADIUS_MD, hover_fill(ui));
+            .rect_filled(tk::row_fill_rect(rect), tk::RADIUS_MD, hover_fill(ui));
     }
     let cy = rect.center().y;
     let mut x = rect.min.x + tk::SPACE_8 + depth as f32 * tk::INDENT_TREE;
@@ -618,8 +623,8 @@ pub fn repo_ui(
         // in the Git window's place, with its height
         egui::Panel::bottom(("git_window", &tab.id))
             .resizable(true)
-            .default_size((h * 0.4).max(220.0))
-            .size_range(120.0..=(h - top).max(160.0))
+            .default_size((h * 0.45).max(GIT_WINDOW_MIN_H))
+            .size_range(GIT_WINDOW_MIN_H..=(h - top).max(GIT_WINDOW_MIN_H))
             .frame(egui::Frame::new().fill(fill_c))
             .show_separator_line(true)
             .show(ui, |ui| {
@@ -639,8 +644,8 @@ pub fn repo_ui(
     } else if tab.show_git {
         egui::Panel::bottom(("git_window", &tab.id))
             .resizable(true)
-            .default_size((h * 0.4).max(220.0))
-            .size_range(120.0..=(h - top).max(160.0))
+            .default_size((h * 0.45).max(GIT_WINDOW_MIN_H))
+            .size_range(GIT_WINDOW_MIN_H..=(h - top).max(GIT_WINDOW_MIN_H))
             .frame(egui::Frame::new().fill(fill_c))
             .show_separator_line(true)
             .show(ui, |ui| {
@@ -799,56 +804,45 @@ fn stripe(ui: &mut Ui, tab: &mut RepoTab) {
 
 /// The repository, and the folders and file of what the editor shows; what is running.
 fn status_bar(ui: &mut Ui, tab: &mut RepoTab) {
-    egui::Panel::bottom(("status_bar", &tab.id))
-        .exact_size(30.0)
-        .resizable(false)
-        .frame(
-            egui::Frame::new()
-                .fill(w11ui::style::title_fill(ui.visuals()))
-                .inner_margin(w11ui::tokens::margin_status()),
-        )
-        .show_separator_line(true)
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let weak = ui.visuals().weak_text_color();
-                let crumb = |ui: &mut Ui, folder: bool, text: &str| {
-                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                    if folder {
-                        icons::file(ui, r, icons::FileKind::Folder, "");
-                    } else {
-                        let ext = text
-                            .rsplit_once('.')
-                            .map(|(_, e)| e.to_lowercase())
-                            .unwrap_or_default();
-                        icons::file(ui, r, icons::FileKind::Other, &ext);
-                    }
-                    ui.label(RichText::new(text).color(weak));
-                };
-                crumb(ui, true, &tab.name);
-                let path = match &tab.diff_key {
-                    Some(DiffKey::Work { path, .. })
-                    | Some(DiffKey::Commit { path, .. })
-                    | Some(DiffKey::Range { path, .. }) => Some(path.clone()),
-                    _ => None,
-                };
-                if let Some(p) = path {
-                    let parts: Vec<&str> = p.split('/').collect();
-                    for (i, part) in parts.iter().enumerate() {
-                        ui.label(RichText::new("›").color(weak));
-                        crumb(ui, i + 1 < parts.len(), part);
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(b) = &tab.busy {
-                        ui.label(RichText::new(b).color(weak));
-                        ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_SM));
-                    } else if let Some((n, _)) = &tab.notice {
-                        ui.label(RichText::new(format!("✓ {n}")).color(weak));
-                    }
-                });
-            });
+    w11ui::chrome::status_bar(ui, ("status_bar", &tab.id), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let weak = ui.visuals().weak_text_color();
+        let crumb = |ui: &mut Ui, folder: bool, text: &str| {
+            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+            if folder {
+                icons::file(ui, r, icons::FileKind::Folder, "");
+            } else {
+                let ext = text
+                    .rsplit_once('.')
+                    .map(|(_, e)| e.to_lowercase())
+                    .unwrap_or_default();
+                icons::file(ui, r, icons::FileKind::Other, &ext);
+            }
+            ui.label(RichText::new(text).color(weak));
+        };
+        crumb(ui, true, &tab.name);
+        let path = match &tab.diff_key {
+            Some(DiffKey::Work { path, .. })
+            | Some(DiffKey::Commit { path, .. })
+            | Some(DiffKey::Range { path, .. }) => Some(path.clone()),
+            _ => None,
+        };
+        if let Some(p) = path {
+            let parts: Vec<&str> = p.split('/').collect();
+            for (i, part) in parts.iter().enumerate() {
+                ui.label(RichText::new("›").color(weak));
+                crumb(ui, i + 1 < parts.len(), part);
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(b) = &tab.busy {
+                ui.label(RichText::new(b).color(weak));
+                ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_SM));
+            } else if let Some((n, _)) = &tab.notice {
+                ui.label(RichText::new(format!("✓ {n}")).color(weak));
+            }
         });
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
