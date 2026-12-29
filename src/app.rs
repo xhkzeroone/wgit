@@ -588,7 +588,7 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, a: Act) {
         match a {
-            Act::NewTab => self.new_welcome(self.active + 1),
+            Act::NewTab => self.new_welcome(self.tabs.len()),
             Act::NewWindow => {
                 spawn_window(&["--new-window"]);
             }
@@ -2498,6 +2498,29 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        // History's view options and the diff options belong to the repository tab: make the
+        // drawn tab's current, and keep what this frame changed in that tab
+        let drawn = match self.tabs.get(self.active).map(|t| &t.kind) {
+            Some(Kind::Repo(r)) => {
+                crate::prefs::use_log_view(r.log_view);
+                crate::diff::use_opts(r.diff_opts);
+                Some(r.id.clone())
+            }
+            _ => None,
+        };
+        self.frame_ui(ui, frame);
+        if let Some(id) = drawn
+            && let Some(r) = self.repo_by_id(&id)
+        {
+            r.log_view = crate::prefs::log_view();
+            r.diff_opts = crate::diff::opts();
+        }
+    }
+}
+
+impl App {
+    /// One frame of the window (`ui` makes the drawn tab's options current around it).
+    fn frame_ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.first_frame {
             self.first_frame = false;

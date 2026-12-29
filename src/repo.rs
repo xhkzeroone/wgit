@@ -161,6 +161,10 @@ impl Runner {
 
 pub struct RepoTab {
     pub id: String,
+    /// History's view options and the diff options, for this tab only (a new tab starts as
+    /// they were last set in any tab). Made current while the tab is drawn.
+    pub log_view: crate::prefs::LogView,
+    pub diff_opts: crate::diff::Opts,
     pub root: PathBuf,
     pub git_dir: PathBuf,
     pub name: String,
@@ -270,6 +274,8 @@ impl RepoTab {
         let (tx, rx) = channel();
         let mut t = RepoTab {
             id,
+            log_view: crate::prefs::saved_log_view(),
+            diff_opts: crate::diff::saved_opts(),
             root,
             git_dir,
             name,

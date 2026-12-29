@@ -489,24 +489,34 @@ fn opts_file() -> std::path::PathBuf {
     w11ui::xdg::config_home().join("wgit").join("diff.json")
 }
 
+/// The diff options of the tab being drawn (each repository tab keeps its own: see `use_opts`).
 pub fn opts() -> Opts {
     let mut g = OPTS.lock().unwrap_or_else(|e| e.into_inner());
-    *g.get_or_insert_with(|| {
-        let v: serde_json::Value = std::fs::read_to_string(opts_file())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        let ws = Ws::ALL
-            .into_iter()
-            .find(|w| v["whitespace"].as_str() == Some(w.key()))
-            .unwrap_or(Ws::Keep);
-        Opts {
-            side: v["side_by_side"].as_bool().unwrap_or(true),
-            ws,
-        }
-    })
+    *g.get_or_insert_with(saved_opts)
 }
 
+/// The options last chosen in any tab, as saved: what a new tab starts with.
+pub fn saved_opts() -> Opts {
+    let v: serde_json::Value = std::fs::read_to_string(opts_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let ws = Ws::ALL
+        .into_iter()
+        .find(|w| v["whitespace"].as_str() == Some(w.key()))
+        .unwrap_or(Ws::Keep);
+    Opts {
+        side: v["side_by_side"].as_bool().unwrap_or(true),
+        ws,
+    }
+}
+
+/// The diff options of the tab drawn now (set before its frame, not saved).
+pub fn use_opts(o: Opts) {
+    *OPTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
+}
+
+/// A change in the tab drawn now: shown there, saved for the tabs opened next.
 pub fn set_opts(o: Opts) {
     *OPTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
     let v = serde_json::json!({ "side_by_side": o.side, "whitespace": o.ws.key() });
