@@ -628,6 +628,7 @@ pub fn repo_ui(
             .frame(egui::Frame::new().fill(fill_c))
             .show_separator_line(true)
             .show(ui, |ui| {
+                let ui = &mut w11ui::chrome::contained(ui); // chỉ người dùng đổi cỡ panel
                 fill(ui);
                 let root = tab.root.clone();
                 let o = tab.term.ui(ui, &root);
@@ -649,6 +650,7 @@ pub fn repo_ui(
             .frame(egui::Frame::new().fill(fill_c))
             .show_separator_line(true)
             .show(ui, |ui| {
+                let ui = &mut w11ui::chrome::contained(ui); // chỉ người dùng đổi cỡ panel
                 fill(ui);
                 git_window(ui, tab, out)
             });
@@ -662,6 +664,7 @@ pub fn repo_ui(
             .frame(egui::Frame::new().fill(fill_c))
             .show_separator_line(true)
             .show(ui, |ui| {
+                let ui = &mut w11ui::chrome::contained(ui); // chỉ người dùng đổi cỡ panel
                 fill(ui);
                 commit_window(ui, tab, out)
             });
@@ -882,6 +885,7 @@ fn commit_window(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         .frame(egui::Frame::new().inner_margin(egui::Margin::same(w11ui::tokens::INSET_SIDEBAR)))
         .show_separator_line(true)
         .show(ui, |ui| {
+            let ui = &mut w11ui::chrome::contained(ui); // chỉ người dùng đổi cỡ panel
             fill(ui);
             commit_panel(ui, tab, out)
         });
@@ -1606,6 +1610,7 @@ fn log_tab(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
             .frame(egui::Frame::new())
             .show_separator_line(true)
             .show(ui, |ui| {
+                let ui = &mut w11ui::chrome::contained(ui); // chỉ người dùng đổi cỡ panel
                 fill(ui);
                 branches_panel(ui, tab, out)
             });
@@ -1617,6 +1622,7 @@ fn log_tab(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         .frame(egui::Frame::new())
         .show_separator_line(true)
         .show(ui, |ui| {
+            let ui = &mut w11ui::chrome::contained(ui); // chỉ người dùng đổi cỡ panel
             fill(ui);
             details_panel(ui, tab, out)
         });
@@ -2286,6 +2292,7 @@ fn details_panel(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         .frame(egui::Frame::new().inner_margin(w11ui::tokens::margin_pane()))
         .show_separator_line(true)
         .show(ui, |ui| {
+            let ui = &mut w11ui::chrome::contained(ui); // chỉ người dùng đổi cỡ panel
             fill(ui);
             egui::ScrollArea::vertical()
                 .id_salt("log_message_scroll")

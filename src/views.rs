@@ -2370,6 +2370,7 @@ fn compare_view(ui: &mut Ui, tab: &mut RepoTab, out: &mut Vec<UiAct>) {
         .size_range(220.0..=700.0)
         .frame(egui::Frame::new().inner_margin(w11ui::tokens::margin_sidebar()))
         .show(ui, |ui| {
+            let ui = &mut w11ui::chrome::contained(ui); // chỉ người dùng đổi cỡ panel
             fill(ui);
             if let Some(c) = &mut tab.compare {
                 res = c.list(ui, |ui, f, sel| {
