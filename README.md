@@ -94,7 +94,9 @@ cd wgit
 
 Usage: `wgit [--new-window] [FOLDER…]`. Each FOLDER opens the repository that contains it as a
 tab. With a WGit window open, `wgit FOLDER…` (from a terminal: `wgit .`) opens the tabs in the
-window used last; a repository already open there only gets its tab shown. Without FOLDERs it
+window used last; a repository already open there only gets its tab shown.
+That window is brought to the front; when it cannot be (on Wayland, started without an
+activation token, e.g. from a terminal), a new window opens instead. Without FOLDERs it
 opens a new window (reopening the last session), and `--new-window` always opens one.
 
 ## License

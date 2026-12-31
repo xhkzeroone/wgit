@@ -2414,11 +2414,7 @@ fn tilde(p: &str) -> String {
 }
 
 fn open_external(p: &Path) {
-    use std::os::unix::process::CommandExt;
-    let _ = std::process::Command::new("xdg-open")
-        .arg(p)
-        .process_group(0)
-        .spawn();
+    let _ = w11ui::xdg::open_detached(p);
 }
 
 /// Select the file in the file manager (FileManager1 over D-Bus), or open its folder.
@@ -2541,13 +2537,14 @@ impl App {
         let mut asked = vec![];
         if let Some(inst) = &mut self.instance {
             inst.set_focused(ctx.input(|i| i.focused));
-            asked = inst.poll();
+            // open one of these again: it comes to this window
+            inst.set_open(self.tabs.iter().filter_map(|t| t.path()));
+            asked = inst.poll_raise(&ctx, frame);
         }
         if !asked.is_empty() {
             for p in asked.into_iter().flatten() {
                 self.open_path(&ctx, Path::new(&p), true);
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,
             ));
