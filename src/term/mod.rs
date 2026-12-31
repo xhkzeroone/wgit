@@ -44,8 +44,10 @@ pub struct Panel {
     ime_hold: Option<(Instant, Option<String>)>,
     /// Keyboard events taken from the frame's input while the terminal has the keyboard.
     pending: Vec<Event>,
-    /// The next paste event is ours (the menu's Paste), not Ctrl+V.
+    /// The next paste event is ours (the menu's Paste, Ctrl+Shift+V, Shift+Insert), not Ctrl+V.
     paste_requested: bool,
+    /// Ctrl+Shift+V or Shift+Insert was pressed: ask the window for the clipboard this frame.
+    paste_key: bool,
     /// Where the terminal was drawn (for the input method).
     area: Option<Rect>,
 }
@@ -214,12 +216,13 @@ impl Panel {
         if let Some(u) = p.open_link {
             out.open_link = Some(u);
         }
+        if p.menu == Some(MenuAction::Paste) || std::mem::take(&mut self.paste_key) {
+            self.paste_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
         match p.menu {
             Some(MenuAction::Copy) => out.copy = self.selection(),
-            Some(MenuAction::Paste) => {
-                self.paste_requested = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-            }
+            Some(MenuAction::Paste) => {}
             Some(MenuAction::SelectAll) => self.select_all(),
             Some(MenuAction::Clear) => {
                 if let Some(t) = self.tabs.get(self.active) {
@@ -385,8 +388,17 @@ impl Panel {
             let e = match e {
                 Event::Copy => key_event(Key::C, ctrl),
                 Event::Cut => key_event(Key::X, ctrl),
-                Event::Paste(_) if !mods.shift && !std::mem::take(&mut self.paste_requested) => {
-                    key_event(Key::V, ctrl)
+                Event::Paste(_) if !std::mem::take(&mut self.paste_requested) => key_event(Key::V, ctrl),
+                // egui (0.38) makes a paste event only for Ctrl+V: Ctrl+Shift+V and Shift+Insert,
+                // the terminal's paste keys, arrive as keys and ask for the clipboard
+                Event::Key { key, pressed, modifiers: m, .. }
+                    if (key == Key::V && m.ctrl && m.shift && !m.alt)
+                        || (key == Key::Insert && m.shift && !m.ctrl && !m.alt) =>
+                {
+                    if pressed {
+                        self.paste_key = true;
+                    }
+                    continue;
                 }
                 e => e,
             };
