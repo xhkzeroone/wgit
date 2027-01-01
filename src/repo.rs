@@ -382,6 +382,7 @@ impl RepoTab {
         self.status_running = true;
         let (root, gd) = (self.root.clone(), self.git_dir.clone());
         self.spawn(move || Msg::Status(git::status(&root, &gd)));
+        crate::tile::publish_soon();
     }
 
     pub fn load_log(&mut self) {

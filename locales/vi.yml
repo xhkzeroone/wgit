@@ -542,3 +542,12 @@ term:
   clear: "Xoá bộ đệm"
   open_link: "Mở liên kết"
   copy_link: "Sao chép liên kết"
+tile:
+  change_one: "1 thay đổi"
+  changes: "%{n} thay đổi"
+  to_push: "%{n} chưa push"
+  to_pull: "%{n} chưa pull"
+  clean: Đã cập nhật
+  detached: HEAD tách rời
+  waiting: "%{n} repo cần xử lý"
+  all_clean: Mọi repo đã cập nhật

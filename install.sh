@@ -11,7 +11,7 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/icons/hicolor/16x16/apps"
 install -m 755 target/release/wgit "$bin/wgit"
 # absolute Exec path: works even when ~/.local/bin is not in the PATH of Plasma
-sed "s|^Exec=wgit|Exec=$bin/wgit|" "$here/assets/wgit.desktop" > "$data/applications/wgit.desktop"
+sed -e "s|^Exec=wgit|Exec=$bin/wgit|" -e "s|^X-W11-Tile=wgit|X-W11-Tile=$bin/wgit|" "$here/assets/wgit.desktop" > "$data/applications/wgit.desktop"
 chmod 644 "$data/applications/wgit.desktop"
 install -m 644 "$here/assets/wgit.svg" "$data/icons/hicolor/scalable/apps/wgit.svg"
 # the 16 px drawing of the same icon (flat glyph, for the panel and small lists)

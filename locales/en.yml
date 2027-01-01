@@ -542,3 +542,12 @@ term:
   clear: "Clear Buffer"
   open_link: "Open Link"
   copy_link: "Copy Link"
+tile:
+  change_one: "1 change"
+  changes: "%{n} changes"
+  to_push: "%{n} to push"
+  to_pull: "%{n} to pull"
+  clean: Up to date
+  detached: detached HEAD
+  waiting: "%{n} need attention"
+  all_clean: All up to date

@@ -22,6 +22,7 @@ mod repo;
 mod rewrite;
 mod session;
 mod term;
+mod tile;
 mod views;
 mod web;
 
@@ -30,7 +31,7 @@ pub const APP_ID: &str = "wgit";
 
 fn usage() {
     println!(
-        "wgit {}\n\nUsage: wgit [--new-window] [FOLDER…]\n\n  FOLDER          open the Git repository that contains FOLDER (one tab each); with a\n                  window open, the tabs open in the window used last\n  --new-window    open a window of its own, empty unless FOLDERs are given\n                  (without it and without FOLDERs: reopen the last session)",
+        "wgit {}\n\nUsage: wgit [--new-window] [FOLDER…]\n\n  FOLDER          open the Git repository that contains FOLDER (one tab each); with a\n                  window open, the tabs open in the window used last\n  --new-window    open a window of its own, empty unless FOLDERs are given\n                  (without it and without FOLDERs: reopen the last session)\n  --tile          write the live tile of the wdock Start screen, exit",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -44,6 +45,12 @@ fn main() -> eframe::Result {
             "-h" | "--help" => {
                 usage();
                 return Ok(());
+            }
+            "--tile" => {
+                // the live tile of the wdock Start screen (X-W11-Tile): write it, exit
+                let lang = w11ui::i18n::detect(&["en", "vi"]);
+                w11ui::i18n::set(&lang);
+                std::process::exit(tile::run());
             }
             "--version" => {
                 println!("wgit {}", env!("CARGO_PKG_VERSION"));

@@ -99,6 +99,12 @@ That window is brought to the front; when it cannot be (on Wayland, started with
 activation token, e.g. from a terminal), a new window opens instead. Without FOLDERs it
 opens a new window (reopening the last session), and `--new-window` always opens one.
 
+**Live tile** on the [wdock](https://github.com/xhkzeroone/wdock) Start screen: the repository
+opened last (branch, changes, commits to push or pull), then the recent repositories with
+something waiting first; the badge counts them. Read from `git status` against the last fetch
+(no network). `wgit --tile` writes it; the dock runs it every 15 minutes (`X-W11-Tile`), the
+window writes it whenever it reads a repository's status.
+
 ## License
 
 Copyright (C) 2026 hong.kim
