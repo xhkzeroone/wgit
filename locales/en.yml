@@ -1,11 +1,11 @@
 app:
-  name: WGit
-  title: "%{name} - WGit"
+  name: Git
+  title: "%{name} - Git"
 tab:
   start: Start
   on_branch: "On branch %{name}"
 about:
-  title: About WGit
+  title: About Git
   version: "Version %{v}"
   desc: A Windows 11 style Git client for KDE Plasma. Every repository is a tab.
   based: Its Git features follow OpenGit (github.com/mhung59/opengit).
@@ -65,7 +65,7 @@ menu:
   close_tab: Close tab
   quit: Quit
   commit: Commit…
-  about: About WGit
+  about: About Git
   checkout: Checkout
   new_branch_from: "New branch from %{name}…"
   new_branch_here: New branch here…
@@ -251,7 +251,7 @@ stash:
   drop: Drop…
   branch: New branch from stash…
 console:
-  title: Git commands run by WGit
+  title: Git commands that were run
   clear: Clear
   empty: Nothing run yet.
 dialog:
@@ -402,7 +402,7 @@ notice:
 error:
   outside_repo: "%{path} is not inside this repository."
   detached_push: "Pushing needs a branch: HEAD is detached."
-  title: WGit
+  title: Git
   not_repo: "%{path} is not in a Git repository."
   not_repo_init: "%{path} is not in a Git repository. To make it one, use File › New repository…"
   no_remote: This repository has no remote to push to.

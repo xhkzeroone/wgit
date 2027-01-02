@@ -415,7 +415,7 @@ pub fn notify_end(label: &str, repo: &str, result: &Result<String, String>, stop
         }
     };
     w11ui::notify::send(w11ui::notify::Note {
-        app: "WGit".into(),
+        app: "Git".into(),
         app_id: crate::APP_ID.into(),
         summary,
         body,

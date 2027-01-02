@@ -1,11 +1,11 @@
 app:
-  name: WGit
-  title: "%{name} - WGit"
+  name: Git
+  title: "%{name} - Git"
 tab:
   start: Bắt đầu
   on_branch: "Đang ở nhánh %{name}"
 about:
-  title: Giới thiệu WGit
+  title: Giới thiệu Git
   version: "Phiên bản %{v}"
   desc: Trình quản lý Git kiểu Windows 11 cho KDE Plasma. Mỗi repository là một tab.
   based: Các tính năng Git theo OpenGit (github.com/mhung59/opengit).
@@ -65,7 +65,7 @@ menu:
   close_tab: Đóng tab
   quit: Thoát
   commit: Commit…
-  about: Giới thiệu WGit
+  about: Giới thiệu Git
   checkout: Checkout
   new_branch_from: "Nhánh mới từ %{name}…"
   new_branch_here: Tạo nhánh tại đây…
@@ -251,7 +251,7 @@ stash:
   drop: Xoá…
   branch: Tạo nhánh từ stash…
 console:
-  title: Các lệnh git WGit đã chạy
+  title: Các lệnh git đã chạy
   clear: Xoá
   empty: Chưa chạy lệnh nào.
 dialog:
@@ -402,7 +402,7 @@ notice:
 error:
   outside_repo: "%{path} không nằm trong repository này."
   detached_push: "Cần đang ở một nhánh để push: HEAD đang tách rời."
-  title: WGit
+  title: Git
   not_repo: "%{path} không nằm trong repository Git nào."
   not_repo_init: "%{path} không nằm trong repository Git nào. Muốn tạo repository ở đó, dùng Tệp › Repository mới…"
   no_remote: Repository này chưa có remote để push.

@@ -85,7 +85,7 @@ fn main() -> eframe::Result {
     }
     let lang = w11ui::i18n::detect(&["en", "vi"]);
     w11ui::i18n::set(&lang);
-    let mut opts = w11ui::chrome::native_options("WGit", APP_ID, [1200.0, 760.0]);
+    let mut opts = w11ui::chrome::native_options("Git", APP_ID, [1200.0, 760.0]);
     opts.viewport = opts.viewport.with_min_inner_size([640.0, 400.0]);
     eframe::run_native(
         APP_ID,

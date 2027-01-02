@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=WGit
+Name=Git
 GenericName=Git Client
 GenericName[vi]=Trình quản lý Git
 Comment=Windows 11 style Git client: every repository is a tab
