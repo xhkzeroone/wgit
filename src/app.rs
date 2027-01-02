@@ -434,11 +434,11 @@ impl App {
                         ui.add(egui::Label::new(text).wrap());
                     },
                     |ui| {
-                        if ui.add(w11ui::button::danger(tr!("job.stop")).dialog()).clicked() {
-                            yes = true;
-                        }
                         if ui.add(w11ui::button::standard(tr!("job.keep")).dialog()).clicked() {
                             no = true;
+                        }
+                        if ui.add(w11ui::button::danger(tr!("job.stop")).dialog()).clicked() {
+                            yes = true;
                         }
                     },
                 );
@@ -560,13 +560,14 @@ impl App {
                         if stopping {
                             return;
                         }
-                        let label = if git { tr!("job.stop_close") } else { tr!("term.close_anyway") };
-                        if ui.add(w11ui::button::danger(label).dialog()).clicked() {
-                            stop = true;
-                        }
+                        // right to left: the safe choice at the edge (where Cancel is)
                         let label = if git { tr!("job.keep") } else { tr!("term.keep_open") };
                         if ui.add(w11ui::button::standard(label).dialog()).clicked() {
                             keep = true;
+                        }
+                        let label = if git { tr!("job.stop_close") } else { tr!("term.close_anyway") };
+                        if ui.add(w11ui::button::danger(label).dialog()).clicked() {
+                            stop = true;
                         }
                     },
                 );

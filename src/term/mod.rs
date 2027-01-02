@@ -230,11 +230,11 @@ impl Panel {
                         ui.add(egui::Label::new(tr!("term.close_running", prog = prog)).wrap());
                     },
                     |ui| {
-                        if ui.add(w11ui::button::danger(tr!("term.close_anyway")).dialog()).clicked() {
-                            yes = true;
-                        }
                         if ui.add(w11ui::button::standard(tr!("term.keep_open")).dialog()).clicked() {
                             no = true;
+                        }
+                        if ui.add(w11ui::button::danger(tr!("term.close_anyway")).dialog()).clicked() {
+                            yes = true;
                         }
                     },
                 );
