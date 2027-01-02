@@ -68,6 +68,49 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     c
 }
 
+/// Wait for a git of a job, reading its stderr as it comes: every progress line goes to the
+/// job; what is kept of stderr is what a terminal would show at the end.
+fn wait_reporting(mut child: std::process::Child, args: &[&str], j: &crate::jobs::Job) -> Output {
+    use std::io::Read;
+    j.command(args, child.id() as i32);
+    let out = child.stdout.take().map(|mut o| {
+        std::thread::spawn(move || {
+            let mut b = vec![];
+            let _ = o.read_to_end(&mut b);
+            b
+        })
+    });
+    let mut raw = vec![];
+    if let Some(mut e) = child.stderr.take() {
+        let mut buf = [0u8; 4096];
+        let mut pending = vec![];
+        loop {
+            match e.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    pending.extend_from_slice(&buf[..n]);
+                    // the updates end with \r (a phase counting up) or \n
+                    while let Some(at) = pending.iter().position(|&b| b == b'\r' || b == b'\n') {
+                        j.progress(&String::from_utf8_lossy(&pending[..at]));
+                        pending.drain(..=at);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    }
+    let status = child.wait();
+    j.command(args, 0);
+    let stdout = out.and_then(|h| h.join().ok()).unwrap_or_default();
+    Output {
+        ok: status.is_ok_and(|s| s.success()),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: crate::jobs::fold_progress(&raw, |_| {}),
+    }
+}
+
 /// Run git in `dir`, optionally feeding `input` on stdin.
 pub fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Output {
     run_env(dir, args, input, &[])
@@ -75,7 +118,28 @@ pub fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Output {
 
 /// [`run`] with extra environment variables.
 pub fn run_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
+    // a job that changes the repository: git's progress is read as it comes (its window
+    // shows it)
+    let job = crate::jobs::current();
+    let mut with_progress: Vec<&str> = args.to_vec();
+    if job.is_some() && matches!(args.first(), Some(&("fetch" | "push" | "pull" | "clone"))) {
+        with_progress.insert(1, "--progress");
+    }
+    let args: &[&str] = if job.is_some() { &with_progress } else { args };
     let mut c = command(dir, args);
+    if let Some(j) = &job {
+        if j.stopping() {
+            // stopped: the rest of the job is not run
+            return Output {
+                ok: false,
+                stdout: String::new(),
+                stderr: tr!("note.stopped_by_you"),
+            };
+        }
+        // its own process group, so Stop reaches what it runs too (ssh…), as Ctrl+C does
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
     for (k, v) in env {
         c.env(k, v);
     }
@@ -99,6 +163,9 @@ pub fn run_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &s
         std::thread::spawn(move || {
             let _ = sin.write_all(&data);
         });
+    }
+    if let Some(j) = job {
+        return wait_reporting(child, args, &j);
     }
     match child.wait_with_output() {
         Ok(o) => Output {

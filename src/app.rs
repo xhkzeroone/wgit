@@ -198,6 +198,10 @@ pub struct App {
     offer: Option<(String, crate::term::handoff::Offer)>,
     /// Closing while terminals are on their way to another window: hidden since then.
     waiting_handoff: Option<Instant>,
+    /// Closed (the window or a tab) while git was working: the dialog about it.
+    close_blocked: bool,
+    /// Stop asked for a local git command: asked again first.
+    confirm_stop: Option<std::sync::Arc<crate::jobs::Job>>,
 }
 
 /// Drag payload of a repository tab: its folder, then (when its terminals go along) the socket
@@ -256,6 +260,8 @@ impl App {
             conflicts_seen: Default::default(),
             offer: None,
             waiting_handoff: None,
+            close_blocked: false,
+            confirm_stop: None,
         };
         let mut active = 0;
         let mut list = paths;
@@ -276,6 +282,165 @@ impl App {
             app.take_terminals(ctx, i, &sock);
         }
         app
+    }
+
+    /// A progress window for each git job that runs longer than 300 ms: what, in which
+    /// repository, the command, git's progress, how long, and Stop (git's Ctrl+C).
+    fn job_windows(&mut self, ctx: &egui::Context) {
+        let running = crate::jobs::running();
+        if running.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(200));
+        for j in running {
+            use std::sync::atomic::Ordering::Relaxed;
+            if j.hidden.load(Relaxed) || j.started.elapsed() < Duration::from_millis(300) {
+                continue;
+            }
+            let (pct, line, cmd) = (j.percent(), j.line(), j.cmd());
+            let stopping = j.stopping();
+            let mut stop = false;
+            let open = w11ui::chrome::dialog_window(
+                ctx,
+                &format!("job{}", j.id),
+                &j.label,
+                [460.0, 210.0],
+                |ui| {
+                    w11ui::chrome::dialog_body(
+                        ui,
+                        |ui| {
+                            ui.label(RichText::new(&j.label).strong());
+                            ui.label(tr!("note.in_repo", repo = j.repo));
+                            ui.add_space(8.0);
+                            let bar = egui::ProgressBar::new(pct.unwrap_or(0.0))
+                                .desired_height(3.0)
+                                .corner_radius(2.0);
+                            ui.add(if pct.is_none() { bar.animate(true) } else { bar });
+                            ui.add_space(6.0);
+                            let weak = w11ui::tokens::colors(ui.visuals()).text_secondary;
+                            if !line.is_empty() {
+                                ui.add(egui::Label::new(&line).truncate());
+                            }
+                            ui.add(egui::Label::new(RichText::new(&cmd).color(weak).monospace()).truncate());
+                            let secs = j.started.elapsed().as_secs();
+                            ui.label(
+                                RichText::new(tr!("job.elapsed", t = format!("{}:{:02}", secs / 60, secs % 60)))
+                                    .color(weak),
+                            );
+                        },
+                        |ui| {
+                            if stopping {
+                                ui.label(tr!("job.stopping"));
+                            } else if ui
+                                .add(w11ui::button::standard(tr!("job.stop")).dialog())
+                                .clicked()
+                            {
+                                stop = true;
+                            }
+                        },
+                    );
+                },
+            );
+            if stop {
+                if j.network.load(Relaxed) {
+                    j.stop();
+                } else {
+                    // a local command stopped half way can leave the work tree half changed
+                    self.confirm_stop = Some(j.clone());
+                }
+            }
+            // closing it only hides it: git goes on
+            if !open {
+                j.hidden.store(true, Relaxed);
+            }
+        }
+    }
+
+    /// Stopping a local command (checkout, merge, rebase…): asked first, as it can leave things
+    /// half done (as Ctrl+C in a terminal would).
+    fn confirm_stop_dialog(&mut self, ctx: &egui::Context) {
+        let Some(j) = self.confirm_stop.clone() else { return };
+        if crate::jobs::running().iter().all(|x| x.id != j.id) {
+            self.confirm_stop = None;
+            return;
+        }
+        let (mut yes, mut no) = (false, false);
+        let open = w11ui::chrome::dialog_window(
+            ctx,
+            "confirm_stop",
+            &tr!("job.stop_title"),
+            [w11ui::tokens::DIALOG_W, 170.0],
+            |ui| {
+                w11ui::chrome::dialog_body(
+                    ui,
+                    |ui| {
+                        ui.add(egui::Label::new(tr!("job.stop_local", what = j.label, cmd = j.cmd())).wrap());
+                    },
+                    |ui| {
+                        if ui.add(w11ui::button::danger(tr!("job.stop")).dialog()).clicked() {
+                            yes = true;
+                        }
+                        if ui.add(w11ui::button::standard(tr!("job.keep")).dialog()).clicked() {
+                            no = true;
+                        }
+                    },
+                );
+            },
+        );
+        if yes {
+            j.stop();
+        }
+        if yes || no || !open {
+            self.confirm_stop = None;
+        }
+    }
+
+    /// The dialog of a close (of the window or of a tab) while git was working: it says
+    /// what runs; nothing closes until it is over.
+    fn close_blocked_dialog(&mut self, ctx: &egui::Context) {
+        if !self.close_blocked {
+            return;
+        }
+        let running = crate::jobs::running();
+        if running.is_empty() {
+            self.close_blocked = false;
+            return;
+        }
+        let mut ok = false;
+        let open = w11ui::chrome::dialog_window(
+            ctx,
+            "close_blocked",
+            &tr!("job.busy_title"),
+            [w11ui::tokens::DIALOG_W, 170.0],
+            |ui| {
+                w11ui::chrome::dialog_body(
+                    ui,
+                    |ui| {
+                        ui.add(egui::Label::new(tr!("job.busy_text")).wrap());
+                        ui.add_space(4.0);
+                        for j in &running {
+                            let pct = j
+                                .percent()
+                                .map(|p| format!(" {}%", (p * 100.0).floor() as u32))
+                                .unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new().size(w11ui::tokens::ICON_SM));
+                                ui.add(egui::Label::new(format!("{} ({}){pct}", j.label, j.repo)).truncate());
+                            });
+                        }
+                    },
+                    |ui| {
+                        if ui.add(w11ui::button::accent(tr!("job.ok")).dialog()).clicked() {
+                            ok = true;
+                        }
+                    },
+                );
+            },
+        );
+        if ok || !open {
+            self.close_blocked = false;
+        }
+        ctx.request_repaint_after(Duration::from_millis(200));
     }
 
     /// The terminals offered at `sock` go to the repository tab `i`.
@@ -417,6 +582,11 @@ impl App {
 
     fn close_tab(&mut self, ctx: &egui::Context, i: usize) {
         if i >= self.tabs.len() {
+            return;
+        }
+        // git running in it: the tab stays until it is over (the dialog says what runs)
+        if self.tabs[i].path().is_some_and(|p| crate::jobs::busy_in(p).is_some()) {
+            self.close_blocked = true;
             return;
         }
         self.tabs.remove(i);
@@ -1336,7 +1506,14 @@ impl App {
                     }
                 }
                 TabEvent::DragOut(i) => {
-                    if let Some(id) = self.tabs.get(i).map(|t| t.id.clone())
+                    // git running in it: the tab stays (in another window, a second git could
+                    // be started in the same repository while this one works)
+                    if let Some(j) = self.tabs.get(i).and_then(|t| t.path()).and_then(crate::jobs::busy_in) {
+                        self.dialog = Some(Dialog::Message {
+                            title: tr!("job.no_tear_title"),
+                            text: tr!("job.no_tear", what = j.label),
+                        });
+                    } else if let Some(id) = self.tabs.get(i).map(|t| t.id.clone())
                         && let Some(o) = self.tabdrag.begin(&ctx, self.dnd.as_ref(), id)
                     {
                         self.tab_outcome(&ctx, o);
@@ -2481,10 +2658,15 @@ impl App {
                                 PathBuf::from(&c.parent),
                                 ctx.clone(),
                             );
+                            let label = tr!("job.clone", name = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                             std::thread::spawn(move || {
                                 let _ = std::fs::create_dir_all(&parent);
                                 let dest = t.to_string_lossy().into_owned();
+                                let job = crate::jobs::begin(&label, &t);
                                 let o = git::run(&parent, &["clone", "--", &url, &dest], None);
+                                crate::jobs::end(&job);
+                                let r = if o.ok { Ok(String::new()) } else { Err(git::error_text(&o)) };
+                                crate::jobs::notify_end(&label, &job.repo, &r, job.stopping());
                                 let _ = tx.send(if o.ok {
                                     Ok(t)
                                 } else {
@@ -2681,6 +2863,13 @@ impl App {
         // terminals on their way to another window (the tab was torn off or dropped there):
         // the process must live until they got there, or the shells in them are gone
         let mut leave = ctx.input(|i| i.viewport().close_requested());
+        // git still changing a repository: the window does not close (ending the process could
+        // leave a push, merge, rebase or checkout half done); a dialog says what runs
+        if leave && crate::jobs::any() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_blocked = true;
+            leave = false;
+        }
         if leave && crate::term::handoff::pending() && self.waiting_handoff.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -2695,6 +2884,9 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
+        self.job_windows(&ctx);
+        self.confirm_stop_dialog(&ctx);
+        self.close_blocked_dialog(&ctx);
         if leave {
             self.save_session();
             // _exit skips Drop: take the socket away now

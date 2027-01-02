@@ -12,6 +12,7 @@ mod diff;
 mod gicons;
 mod git;
 mod graph;
+mod jobs;
 mod manage;
 mod merge;
 mod ops;

@@ -258,6 +258,9 @@ pub struct RepoTab {
     pub identity: String,
 
     pub busy: Option<String>,
+    /// The next operation is a small one clicked often (stage, unstage…): no notification
+    /// when it works.
+    pub quiet: bool,
     pub error: Option<String>,
     pub notice: Option<(String, Instant)>,
     pub console: Vec<Ran>,
@@ -341,6 +344,7 @@ impl RepoTab {
             run_hooks: true,
             identity: String::new(),
             busy: None,
+            quiet: false,
             error: None,
             notice: None,
             console: vec![],
@@ -696,9 +700,17 @@ impl RepoTab {
         self.busy = Some(label.clone());
         self.error = None;
         let root = self.root.clone();
+        let quiet = std::mem::take(&mut self.quiet);
         self.spawn(move || {
+            // known to the window until it ends (progress window; the window, the tab cannot be
+            // closed nor the tab moved meanwhile)
+            let job = crate::jobs::begin(&label, &root);
             let mut r = Runner { root, ran: vec![] };
             let result = f(&mut r);
+            crate::jobs::end(&job);
+            if !(quiet && result.is_ok()) {
+                crate::jobs::notify_end(&label, &job.repo, &result, job.stopping());
+            }
             Msg::Op {
                 label,
                 result,

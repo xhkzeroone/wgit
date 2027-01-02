@@ -551,3 +551,22 @@ tile:
   detached: detached HEAD
   waiting: "%{n} need attention"
   all_clean: All up to date
+job:
+  stop: Stop
+  stopping: Stopping…
+  keep: Let it run
+  stop_title: Stop git half way?
+  stop_local: "“%{what}” is changing the repository (%{cmd}). Stopping it is like Ctrl+C in a terminal: git cleans up and ends, but the work tree may be left half changed (checkout, reset), or the repository in the middle of a merge / rebase (to continue or abort later). No commit is lost."
+  no_tear_title: The tab cannot move yet
+  no_tear: "“%{what}” is running in this repository. Move the tab once it is done, so that two git commands do not run at once in the same repository."
+  elapsed: "Running for %{t}"
+  ok: OK
+  busy_text: "Git is still running. Closing now could leave a push, pull, merge, rebase or checkout half done, so it cannot close until this is over (or stopped with Stop in its progress window):"
+  busy_title: Git is working
+  clone: "Clone %{name}"
+note:
+  stopped: "%{what}: stopped"
+  stopped_by_you: Stopped
+  in_repo: "In %{repo}"
+  conflicts: "%{what}: stopped on conflicts"
+  failed: "%{what}: failed"

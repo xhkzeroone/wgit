@@ -401,6 +401,15 @@ pub fn run(tab: &mut RepoTab, act: GitAct) {
         Side::Ours
     };
     let label = act.label();
+    tab.quiet = matches!(
+        act,
+        GitAct::Stage(_)
+            | GitAct::StageAll
+            | GitAct::Unstage(_)
+            | GitAct::UnstageAll
+            | GitAct::Hunk { .. }
+            | GitAct::Resolved(_)
+    );
     let remotes = tab.refs.remotes.clone();
     let has_upstream = tab.status.as_ref().is_some_and(|s| s.upstream.is_some());
     let nothing_staged = !tab.files().any(|f| f.staged());

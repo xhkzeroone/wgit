@@ -551,3 +551,22 @@ tile:
   detached: HEAD tách rời
   waiting: "%{n} repo cần xử lý"
   all_clean: Mọi repo đã cập nhật
+job:
+  stop: Dừng
+  stopping: Đang dừng…
+  keep: Để chạy tiếp
+  stop_title: Dừng git giữa chừng?
+  stop_local: "“%{what}” đang sửa repository (%{cmd}). Dừng giữa chừng giống bấm Ctrl+C trong terminal: git dọn dẹp rồi thoát, nhưng thư mục làm việc có thể bị thay đổi dở (checkout, reset), hoặc repository ở trạng thái đang merge / rebase (tiếp tục hay huỷ được sau). Commit đã có không mất."
+  no_tear_title: Chưa tách được tab
+  no_tear: "Repository này đang chạy “%{what}”. Tách tab sau khi xong, để không có hai lệnh git chạy chồng lên nhau trong cùng repository."
+  elapsed: "Đã chạy %{t}"
+  ok: Đã hiểu
+  busy_text: "Git vẫn đang chạy. Đóng bây giờ có thể để lại push, pull, merge, rebase hay checkout làm dở, nên chưa đóng được cho tới khi việc này xong (hoặc bấm Dừng ở cửa sổ tiến trình của nó):"
+  busy_title: Git đang chạy
+  clone: "Clone %{name}"
+note:
+  stopped: "%{what}: đã dừng"
+  stopped_by_you: Đã dừng theo yêu cầu
+  in_repo: "Trong %{repo}"
+  conflicts: "%{what}: dừng vì có xung đột"
+  failed: "%{what}: không thành công"
