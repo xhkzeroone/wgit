@@ -26,10 +26,13 @@ Console, Worktrees) or the Terminal at the bottom and a status bar; every divide
   merge, rebase, clone… that runs longer than 300 ms gets a progress window (what, in which
   repository, the command, git's own progress with its percent, how long), the status bar shows
   it, and every one that ends says so in a desktop notification (done, failed with git's words,
-  stopped, or stopped on conflicts). While one runs, its tab cannot be closed or torn off and
-  the window does not close; a dialog says what is running. *Stop* is git's own Ctrl+C: at once
-  for fetch / push / clone (nothing changes here), after a question for local commands that
-  could be left half done.
+  stopped, or stopped on conflicts). Closing its tab or its window asks first, with what runs
+  and what stopping each would do: *Let it run*, or *Stop and close* (git's own Ctrl+C, then it
+  closes once git has stopped); the choice is yours. *Stop* in the progress window asks the
+  same way. A window with nothing running closes at once. A tab torn off while git runs takes
+  its progress along (git goes on in the window it started in, which waits for it hidden).
+- **Closing asks when a program runs in a Terminal** (htop, `git push`, a server…): the
+  terminal, its tab or the window, with the command line of what would be ended.
 - Repository tabs in the title bar; drag a tab out to its own window, or onto another WGit
   window to merge it there. **The shells in its Terminal go along still running** (a build, an
   SSH session, a program waiting for an answer): their terminals are handed to the other window

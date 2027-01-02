@@ -191,6 +191,28 @@ impl Pty {
         t.c_lflag & libc::ECHO == 0 && t.c_lflag & libc::ICANON != 0
     }
 
+    /// The program running in the terminal in the shell's place (htop, `git push`, a server…),
+    /// as its command line: the terminal's foreground process group is not the shell's.
+    pub fn foreground(&self) -> Option<String> {
+        // SAFETY: asks the terminal for its foreground process group
+        let pg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if pg <= 0 || pg == self.pid {
+            return None;
+        }
+        let cmd = std::fs::read(format!("/proc/{pg}/cmdline")).ok()?;
+        let words: Vec<String> = cmd
+            .split(|b| *b == 0)
+            .filter(|w| !w.is_empty())
+            .map(|w| String::from_utf8_lossy(w).into_owned())
+            .collect();
+        let mut words = words.into_iter();
+        let first = words.next()?;
+        let name = first.rsplit('/').next().unwrap_or(&first).to_owned();
+        let line: Vec<String> = std::iter::once(name).chain(words).collect();
+        let line = line.join(" ");
+        Some(if line.chars().count() > 60 { line.chars().take(59).collect::<String>() + "…" } else { line })
+    }
+
     /// Hang up the shell (closing the tab).
     pub fn hangup(&self) {
         unsafe { libc::kill(self.pid, libc::SIGHUP) };

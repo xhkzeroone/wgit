@@ -533,6 +533,11 @@ conflicts:
   none: "Đã giải quyết hết xung đột"
   title: "Xung đột"
 term:
+  close_running_title: Đang có chương trình chạy trong terminal
+  close_running: "Trong terminal này đang chạy “%{prog}”. Đóng terminal sẽ kết thúc nó ngay (như đóng cửa sổ terminal), phần nó đang làm dở sẽ dừng ở đó."
+  window_running: "Trong terminal đang chạy các chương trình dưới đây; đóng sẽ kết thúc chúng ngay, phần đang làm dở dừng ở đó:"
+  close_anyway: Vẫn đóng
+  keep_open: Để mở
   local: "Cục bộ"
   new_tab: "Tab mới"
   close_tab: "Đóng tab"
@@ -552,6 +557,11 @@ tile:
   waiting: "%{n} repo cần xử lý"
   all_clean: Mọi repo đã cập nhật
 job:
+  stop_close: Dừng và đóng
+  closing_after_stop: Đang dừng git… sẽ đóng khi git đã dừng hẳn.
+  if_stopped_network: "Dừng push, fetch, clone: không có gì ở máy này hay trên remote bị thay đổi dở."
+  if_stopped_local: "Dừng pull, merge, rebase, checkout…: thư mục làm việc có thể bị thay đổi dở, hoặc repository ở trạng thái đang merge / rebase (tiếp tục hay huỷ được sau). Commit đã có không mất."
+  stop_network: "Dừng “%{what}” (%{cmd})? Giống bấm Ctrl+C trong terminal: git dừng lại, không có gì ở máy này hay trên remote bị thay đổi dở; lúc khác chạy lại là được."
   stop: Dừng
   stopping: Đang dừng…
   keep: Để chạy tiếp
@@ -561,7 +571,7 @@ job:
   no_tear: "Repository này đang chạy “%{what}”. Tách tab sau khi xong, để không có hai lệnh git chạy chồng lên nhau trong cùng repository."
   elapsed: "Đã chạy %{t}"
   ok: Đã hiểu
-  busy_text: "Git vẫn đang chạy. Đóng bây giờ có thể để lại push, pull, merge, rebase hay checkout làm dở, nên chưa đóng được cho tới khi việc này xong (hoặc bấm Dừng ở cửa sổ tiến trình của nó):"
+  busy_text: "Git vẫn đang chạy. Đóng bây giờ có thể để lại push, pull, merge, rebase hay checkout làm dở, nên mặc định nó được chạy cho xong. Bạn cũng có thể dừng nó (như Ctrl+C) rồi đóng; khi đó bạn tự chịu phần để dở:"
   busy_title: Git đang chạy
   clone: "Clone %{name}"
 note:

@@ -264,6 +264,14 @@ impl Session {
         self.shared.title.lock().unwrap().clone()
     }
 
+    /// The program running in it in the shell's place, if any (see `Pty::foreground`).
+    pub fn running(&self) -> Option<String> {
+        if self.exit_code().is_some() {
+            return None;
+        }
+        self.pty.foreground()
+    }
+
     pub fn exit_code(&self) -> Option<i32> {
         *self.exited.lock().unwrap()
     }

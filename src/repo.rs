@@ -261,6 +261,8 @@ pub struct RepoTab {
     /// The next operation is a small one clicked often (stage, unstage…): no notification
     /// when it works.
     pub quiet: bool,
+    /// `busy` is git running in another window in this repository (this tab came from there).
+    pub busy_elsewhere: bool,
     pub error: Option<String>,
     pub notice: Option<(String, Instant)>,
     pub console: Vec<Ran>,
@@ -345,6 +347,7 @@ impl RepoTab {
             identity: String::new(),
             busy: None,
             quiet: false,
+            busy_elsewhere: false,
             error: None,
             notice: None,
             console: vec![],
@@ -707,10 +710,11 @@ impl RepoTab {
             let job = crate::jobs::begin(&label, &root);
             let mut r = Runner { root, ran: vec![] };
             let result = f(&mut r);
-            crate::jobs::end(&job);
+            // the notification first: the window may leave as soon as no job runs
             if !(quiet && result.is_ok()) {
                 crate::jobs::notify_end(&label, &job.repo, &result, job.stopping());
             }
+            crate::jobs::end(&job);
             Msg::Op {
                 label,
                 result,

@@ -51,6 +51,8 @@ pub struct Panel {
     paste_key: bool,
     /// Where the terminal was drawn (for the input method).
     area: Option<Rect>,
+    /// Closing this terminal (its session id) was asked while a program runs in it.
+    confirm_close: Option<(u64, String)>,
 }
 
 /// What the window asks of the app.
@@ -185,6 +187,71 @@ impl Panel {
         }
     }
 
+    /// The programs running in its terminals in the shell's place (htop, `git push`…):
+    /// closing them ends them, so the window asks first.
+    pub fn running(&self) -> Vec<String> {
+        self.tabs.iter().filter_map(|t| t.s.running()).collect()
+    }
+
+    /// Close a terminal; one with a program running in it asks first.
+    fn ask_close(&mut self, i: usize) {
+        match self.tabs.get(i).and_then(|t| t.s.running()) {
+            Some(p) => self.confirm_close = Some((self.tabs[i].s.id, p)),
+            None => self.close_tab(i),
+        }
+    }
+
+    /// The question of `ask_close`: a program runs there; closing ends it.
+    fn confirm_close_dialog(&mut self, ctx: &egui::Context, out: &mut PanelOut) {
+        let Some((id, _)) = self.confirm_close.clone() else { return };
+        let Some(i) = self.tabs.iter().position(|t| t.s.id == id) else {
+            self.confirm_close = None;
+            return;
+        };
+        // it ended meanwhile: nothing to ask any more
+        let Some(prog) = self.tabs[i].s.running() else {
+            self.confirm_close = None;
+            self.close_tab(i);
+            if self.tabs.is_empty() {
+                out.hide = true;
+            }
+            return;
+        };
+        let (mut yes, mut no) = (false, false);
+        let open = w11ui::chrome::dialog_window(
+            ctx,
+            "term_confirm_close",
+            &tr!("term.close_running_title"),
+            [w11ui::tokens::DIALOG_W, 160.0],
+            |ui| {
+                w11ui::chrome::dialog_body(
+                    ui,
+                    |ui| {
+                        ui.add(egui::Label::new(tr!("term.close_running", prog = prog)).wrap());
+                    },
+                    |ui| {
+                        if ui.add(w11ui::button::danger(tr!("term.close_anyway")).dialog()).clicked() {
+                            yes = true;
+                        }
+                        if ui.add(w11ui::button::standard(tr!("term.keep_open")).dialog()).clicked() {
+                            no = true;
+                        }
+                    },
+                );
+            },
+        );
+        if yes {
+            self.close_tab(i);
+            if self.tabs.is_empty() {
+                out.hide = true;
+            }
+        }
+        if yes || no || !open {
+            self.confirm_close = None;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+    }
+
     fn close_tab(&mut self, i: usize) {
         if i < self.tabs.len() {
             self.tabs.remove(i);
@@ -202,6 +269,7 @@ impl Panel {
         let mut out = PanelOut::default();
         let ctx = ui.ctx().clone();
         let faces = ensure_fonts(&ctx);
+        self.confirm_close_dialog(&ctx, &mut out);
         if pty::has_orphans() {
             pty::reap_orphans();
         }
@@ -287,7 +355,7 @@ impl Panel {
                 }
             }
             Some(MenuAction::CloseTab) => {
-                self.close_tab(self.active);
+                self.ask_close(self.active);
                 if self.tabs.is_empty() {
                     out.hide = true;
                 }
@@ -376,7 +444,7 @@ impl Panel {
             }
         });
         if let Some(i) = close {
-            self.close_tab(i);
+            self.ask_close(i);
         }
         if new {
             self.new_tab(ui, cwd);

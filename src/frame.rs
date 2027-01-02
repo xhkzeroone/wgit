@@ -840,7 +840,7 @@ fn status_bar(ui: &mut Ui, tab: &mut RepoTab) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(b) = &tab.busy {
                 let pct = crate::jobs::busy_in(&tab.root)
-                    .and_then(|j| j.percent())
+                    .and_then(|j| j.percent)
                     .map(|p| format!(" {}%", (p * 100.0).floor() as u32))
                     .unwrap_or_default();
                 ui.label(RichText::new(format!("{b}{pct}")).color(weak));

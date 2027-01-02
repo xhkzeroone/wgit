@@ -533,6 +533,11 @@ conflicts:
   none: "All conflicts resolved"
   title: "Conflicts"
 term:
+  close_running_title: A program is running in a terminal
+  close_running: "“%{prog}” is running in this terminal. Closing the terminal ends it at once (as closing a terminal window does); what it is doing stops there."
+  window_running: "These programs are running in terminals; closing ends them at once, and what they are doing stops there:"
+  close_anyway: Close anyway
+  keep_open: Keep open
   local: "Local"
   new_tab: "New Tab"
   close_tab: "Close Tab"
@@ -552,6 +557,11 @@ tile:
   waiting: "%{n} need attention"
   all_clean: All up to date
 job:
+  stop_close: Stop and close
+  closing_after_stop: Stopping git… closing once it has stopped.
+  if_stopped_network: "Stopping push, fetch, clone: nothing here or on the remote is left half changed."
+  if_stopped_local: "Stopping pull, merge, rebase, checkout…: the work tree may be left half changed, or the repository in the middle of a merge / rebase (to continue or abort later). No commit is lost."
+  stop_network: "Stop “%{what}” (%{cmd})? Like Ctrl+C in a terminal: git stops, and nothing here or on the remote is left half changed; run it again later."
   stop: Stop
   stopping: Stopping…
   keep: Let it run
@@ -561,7 +571,7 @@ job:
   no_tear: "“%{what}” is running in this repository. Move the tab once it is done, so that two git commands do not run at once in the same repository."
   elapsed: "Running for %{t}"
   ok: OK
-  busy_text: "Git is still running. Closing now could leave a push, pull, merge, rebase or checkout half done, so it cannot close until this is over (or stopped with Stop in its progress window):"
+  busy_text: "Git is still running. Closing now could leave a push, pull, merge, rebase or checkout half done, so by default it runs to its end. You can also stop it (like Ctrl+C) and close; what is left half done is then up to you:"
   busy_title: Git is working
   clone: "Clone %{name}"
 note:
