@@ -5,6 +5,7 @@
 pub mod boxdraw;
 pub mod colors;
 pub mod fonts;
+pub mod handoff;
 pub mod pty;
 pub mod session;
 pub mod view;
@@ -117,6 +118,55 @@ impl Panel {
     /// Opening the window: a first terminal if there is none, and the keyboard goes to it.
     pub fn opened(&mut self) {
         self.focus_next = true;
+    }
+
+    /// Offer the running terminals to another window (the repository tab is moving there);
+    /// `None` when there is none. They keep running here until the other window takes them.
+    pub fn offer(&self, shown: bool) -> Option<std::io::Result<handoff::Offer>> {
+        let live: Vec<Arc<Session>> = self
+            .tabs
+            .iter()
+            .filter(|t| t.s.exit_code().is_none())
+            .map(|t| t.s.clone())
+            .collect();
+        if live.is_empty() {
+            return None;
+        }
+        let active = self.tabs[..self.active.min(self.tabs.len())]
+            .iter()
+            .filter(|t| t.s.exit_code().is_none())
+            .count()
+            .min(live.len() - 1);
+        Some(handoff::offer(active, shown, live))
+    }
+
+    /// Take the terminals offered at `path` by another window: they are added after the ones
+    /// here, the one chosen there is chosen. Returns whether the tool window was open there.
+    pub fn take(&mut self, ctx: &egui::Context, path: &Path) -> std::io::Result<bool> {
+        let (st, fds) = handoff::take(path)?;
+        let sc = if ctx.global_style().visuals.dark_mode {
+            &colors::DARK
+        } else {
+            &colors::LIGHT
+        };
+        let first = self.tabs.len();
+        for (p, fd) in st.panes.into_iter().zip(fds) {
+            let size = Size {
+                cols: p.cols.max(2),
+                rows: p.rows.max(1),
+            };
+            let s = Session::adopt(ctx, fd, p.pid, size, &options(), sc, p.replay.into_bytes(), p.title)?;
+            s.pty.nudge();
+            self.tabs.push(Tab {
+                s,
+                view: PaneView::default(),
+            });
+        }
+        if self.tabs.len() > first {
+            self.active = (first + st.active).min(self.tabs.len() - 1);
+            self.focus_next = true;
+        }
+        Ok(st.shown)
     }
 
     fn new_tab(&mut self, ui: &Ui, cwd: &Path) {

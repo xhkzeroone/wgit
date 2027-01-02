@@ -6,6 +6,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -113,7 +114,10 @@ pub struct Session {
     /// Exit code of the shell, once it is gone.
     pub exited: Arc<Mutex<Option<i32>>>,
     stop: Arc<AtomicBool>,
+    reader: Mutex<Option<JoinHandle<()>>>,
     size: Mutex<(Size, WinSize)>,
+    /// The PTY went to another window: dropping this must not hang up the shell.
+    handed_off: AtomicBool,
 }
 
 impl Session {
@@ -131,6 +135,35 @@ impl Session {
             cell_h: 16,
         };
         let pty = Pty::spawn(cmd, ws, &[])?;
+        Self::start(ctx, pty, size, opts, scheme, None)
+    }
+
+    /// Terminal taken over from another window: `replay` restores screen, history and modes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn adopt(
+        ctx: &egui::Context,
+        fd: OwnedFd,
+        pid: libc::pid_t,
+        size: Size,
+        opts: &Options,
+        scheme: &Scheme,
+        replay: Vec<u8>,
+        title: Option<String>,
+    ) -> io::Result<Arc<Session>> {
+        let pty = Pty::adopt(fd, pid);
+        let s = Self::start(ctx, pty, size, opts, scheme, Some(replay))?;
+        *s.shared.title.lock().unwrap() = title;
+        Ok(s)
+    }
+
+    fn start(
+        ctx: &egui::Context,
+        pty: Pty,
+        size: Size,
+        opts: &Options,
+        scheme: &Scheme,
+        replay: Option<Vec<u8>>,
+    ) -> io::Result<Arc<Session>> {
         let rfd = pty.master.try_clone()?;
         let wfd = pty.master.try_clone()?;
         let (tx, rx) = channel::<Vec<u8>>();
@@ -148,8 +181,14 @@ impl Session {
             scheme: Mutex::new(scheme.clone()),
             ctx: ctx.clone(),
         });
-        let term = Term::new(config(opts), &size, Proxy(shared.clone()));
+        let mut term = Term::new(config(opts), &size, Proxy(shared.clone()));
         let mut parser: Processor = Processor::new();
+        if let Some(r) = replay {
+            // replies to queries in the replayed stream must not reach the shell
+            let w = shared.writer.lock().unwrap().take();
+            parser.advance(&mut term, &r);
+            *shared.writer.lock().unwrap() = w;
+        }
         let term = Arc::new(FairMutex::new(term));
 
         std::thread::Builder::new()
@@ -164,7 +203,7 @@ impl Session {
 
         let stop = Arc::new(AtomicBool::new(false));
         let exited = Arc::new(Mutex::new(None));
-        {
+        let reader = {
             let (term, stop, exited, ctx) =
                 (term.clone(), stop.clone(), exited.clone(), ctx.clone());
             let (pid, own) = (pty.pid, pty.own_child);
@@ -193,8 +232,8 @@ impl Session {
                     }
                     *exited.lock().unwrap() = Some(code);
                     ctx.request_repaint();
-                })?;
-        }
+                })?
+        };
         let ws = WinSize {
             cols: size.cols as u16,
             rows: size.rows as u16,
@@ -208,7 +247,9 @@ impl Session {
             shared,
             exited,
             stop,
+            reader: Mutex::new(Some(reader)),
             size: Mutex::new((size, ws)),
+            handed_off: AtomicBool::new(false),
         }))
     }
 
@@ -258,13 +299,32 @@ impl Session {
     pub fn set_scheme(&self, s: &Scheme) {
         *self.shared.scheme.lock().unwrap() = s.clone();
     }
+
+    pub fn size(&self) -> Size {
+        self.size.lock().unwrap().0
+    }
+
+    /// Stop reading: the PTY goes to another window. Returns once the reader thread is done,
+    /// so nothing more is read here.
+    pub fn freeze(&self) {
+        self.handed_off.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.reader.lock().unwrap().take() {
+            let _ = h.join();
+        }
+        // input typed meanwhile is lost, like in any hand-over
+        *self.shared.writer.lock().unwrap() = None;
+        if self.pty.own_child {
+            pty::add_orphan(self.pty.pid);
+        }
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         *self.shared.writer.lock().unwrap() = None;
-        if self.exit_code().is_none() {
+        if !self.handed_off.load(Ordering::Relaxed) && self.exit_code().is_none() {
             self.pty.hangup();
             if self.pty.own_child {
                 pty::add_orphan(self.pty.pid);

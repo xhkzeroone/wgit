@@ -36,12 +36,22 @@ fn usage() {
     );
 }
 
+/// `--take <socket>`: the terminals of the torn-off tab, offered by the window it left.
+pub const TAKE_ARG: &str = "--take";
+
 fn main() -> eframe::Result {
     let mut paths = vec![];
     let mut restore = true;
-    for a in std::env::args_os().skip(1) {
+    let mut take = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(a) = args.next() {
         match a.to_str().unwrap_or("") {
             "--new-window" => restore = false,
+            // a repository tab torn off another window: its terminals are waiting there
+            TAKE_ARG => {
+                take = args.next().map(std::path::PathBuf::from);
+                restore = false;
+            }
             "-h" | "--help" => {
                 usage();
                 return Ok(());
@@ -79,6 +89,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_ID,
         opts,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, paths, restore)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, paths, restore, take)))),
     )
 }

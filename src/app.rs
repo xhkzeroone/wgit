@@ -194,10 +194,35 @@ pub struct App {
     /// Conflicted files per repository tab when last seen, to open the Conflicts dialog
     /// when conflicts appear.
     conflicts_seen: std::collections::HashMap<String, usize>,
+    /// The terminals of tab `.0`, offered to another window while the tab is dragged.
+    offer: Option<(String, crate::term::handoff::Offer)>,
+    /// Closing while terminals are on their way to another window: hidden since then.
+    waiting_handoff: Option<Instant>,
+}
+
+/// Drag payload of a repository tab: its folder, then (when its terminals go along) the socket
+/// they are offered on, on a line of its own. A wgit that knows only the folder reads line one.
+fn tab_payload(path: &str, sock: Option<&Path>) -> String {
+    match sock {
+        Some(s) => format!("{path}\n{}", s.display()),
+        None => path.to_owned(),
+    }
+}
+
+fn split_payload(p: &str) -> (&str, Option<&Path>) {
+    match p.rsplit_once('\n') {
+        Some((path, sock)) if sock.ends_with(".sock") => (path, Some(Path::new(sock))),
+        _ => (p, None),
+    }
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>, restore: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        paths: Vec<PathBuf>,
+        restore: bool,
+        take: Option<PathBuf>,
+    ) -> Self {
         let ctx = &cc.egui_ctx;
         w11ui::style::install(ctx, &w11ui::style::Options::default());
         let instance = match w11ui::instance::Instance::listen(crate::APP_ID, ctx) {
@@ -229,6 +254,8 @@ impl App {
             was_focused: true,
             last_title: String::new(),
             conflicts_seen: Default::default(),
+            offer: None,
+            waiting_handoff: None,
         };
         let mut active = 0;
         let mut list = paths;
@@ -244,7 +271,57 @@ impl App {
             app.new_welcome(usize::MAX);
         }
         app.active = active.min(app.tabs.len() - 1);
+        if let Some(sock) = take {
+            let i = app.active;
+            app.take_terminals(ctx, i, &sock);
+        }
         app
+    }
+
+    /// The terminals offered at `sock` go to the repository tab `i`.
+    fn take_terminals(&mut self, ctx: &egui::Context, i: usize, sock: &Path) {
+        let Some(Tab {
+            kind: Kind::Repo(r),
+            ..
+        }) = self.tabs.get_mut(i)
+        else {
+            return;
+        };
+        match r.term.take(ctx, sock) {
+            Ok(shown) => {
+                if shown && !r.show_term {
+                    r.show_term = true;
+                    r.term.opened();
+                }
+            }
+            Err(e) => eprintln!("terminals of the moved tab: {e}"),
+        }
+    }
+
+    /// Offer the terminals of tab `id` (if it has running ones): the socket, or `None`.
+    fn offer_terminals(&mut self, id: &str) -> Option<PathBuf> {
+        if let Some((oid, o)) = self.offer.take() {
+            if oid == id {
+                let p = o.path.clone();
+                self.offer = Some((oid, o));
+                return Some(p);
+            }
+            o.cancel();
+        }
+        let Some(Kind::Repo(r)) = self.tabs.iter().find(|t| t.id == id).map(|t| &t.kind) else {
+            return None;
+        };
+        match r.term.offer(r.show_term)? {
+            Ok(o) => {
+                let p = o.path.clone();
+                self.offer = Some((id.to_owned(), o));
+                Some(p)
+            }
+            Err(e) => {
+                eprintln!("terminals of the moved tab: {e}");
+                None
+            }
+        }
     }
 
     fn new_id(&mut self) -> String {
@@ -1038,12 +1115,19 @@ impl App {
         match o {
             Outcome::Received { at, payload } => {
                 let before = self.tabs.len();
-                if payload.is_empty() {
+                let (path, sock) = split_payload(&payload);
+                if path.is_empty() {
                     self.new_welcome(at);
                 } else {
                     let keep = self.active;
                     self.active = at.min(self.tabs.len()).saturating_sub(1);
-                    if !self.open_path(ctx, Path::new(&payload), false) {
+                    if self.open_path(ctx, Path::new(path), false) {
+                        // its terminals come along (also into a tab of it open here already)
+                        if let Some(s) = sock {
+                            let i = self.active;
+                            self.take_terminals(ctx, i, s);
+                        }
+                    } else {
                         self.active = keep;
                     }
                     // `open_path` inserts after the active tab: put it where it was dropped
@@ -1057,6 +1141,14 @@ impl App {
                 }
             }
             Outcome::Reorder { id, to } => {
+                // dropped back here: its terminals stay
+                if let Some((oid, o)) = self.offer.take() {
+                    if oid == id {
+                        o.cancel();
+                    } else {
+                        self.offer = Some((oid, o));
+                    }
+                }
                 if let Some(from) = self.tabs.iter().position(|t| t.id == id) {
                     let to = w11ui::tabdrag::reorder_target(from, to, self.tabs.len());
                     let t = self.tabs.remove(from);
@@ -1065,6 +1157,10 @@ impl App {
                 }
             }
             Outcome::Gone { id } => {
+                // the other window takes the terminals (the offer hands them over)
+                if self.offer.as_ref().is_some_and(|(oid, _)| *oid == id) {
+                    self.offer = None;
+                }
                 if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
                     self.close_tab(ctx, i);
                 }
@@ -1074,17 +1170,29 @@ impl App {
                     return;
                 };
                 if self.tabs.len() < 2 {
+                    if let Some((_, o)) = self.offer.take() {
+                        o.cancel();
+                    }
                     return;
                 }
                 let path = self.tabs[i]
                     .path()
                     .map(|p| p.to_string_lossy().into_owned());
-                let ok = match &path {
-                    Some(p) => spawn_window(&["--new-window", p]),
-                    None => spawn_window(&["--new-window"]),
-                };
-                if ok {
+                let sock = self.offer_terminals(&id);
+                let sock_s = sock.as_ref().map(|s| s.to_string_lossy().into_owned());
+                let mut args = vec!["--new-window"];
+                if let Some(s) = &sock_s {
+                    args.extend([crate::TAKE_ARG, s.as_str()]);
+                }
+                if let Some(p) = &path {
+                    args.push(p);
+                }
+                if spawn_window(&args) {
+                    // the new window takes the terminals; until then they run here
+                    self.offer = None;
                     self.close_tab(ctx, i);
+                } else if let Some((_, o)) = self.offer.take() {
+                    o.cancel();
                 }
             }
         }
@@ -1107,13 +1215,33 @@ impl App {
                 Err(_) => {}
             }
         }
-        let tabs = &self.tabs;
+        // the payload is made when the drag starts: the terminals are offered then
+        let (tabs, offer) = (&self.tabs, &mut self.offer);
         let out = self.tabdrag.tick(ctx, self.dnd.as_mut(), |id| {
-            tabs.iter().find(|t| t.id == id).map(|t| {
-                t.path()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            })
+            let t = tabs.iter().find(|t| t.id == id)?;
+            let path = t
+                .path()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if let Some((_, o)) = offer.take() {
+                o.cancel();
+            }
+            let sock = match &t.kind {
+                Kind::Repo(r) => match r.term.offer(r.show_term) {
+                    Some(Ok(o)) => {
+                        let p = o.path.clone();
+                        *offer = Some((id.to_owned(), o));
+                        Some(p)
+                    }
+                    Some(Err(e)) => {
+                        eprintln!("terminals of the moved tab: {e}");
+                        None
+                    }
+                    None => None,
+                },
+                Kind::Welcome => None,
+            };
+            Some(tab_payload(&path, sock.as_deref()))
         });
         if let Some(o) = out {
             self.tab_outcome(ctx, o);
@@ -2550,7 +2678,24 @@ impl App {
             ));
         }
 
-        if ctx.input(|i| i.viewport().close_requested()) {
+        // terminals on their way to another window (the tab was torn off or dropped there):
+        // the process must live until they got there, or the shells in them are gone
+        let mut leave = ctx.input(|i| i.viewport().close_requested());
+        if leave && crate::term::handoff::pending() && self.waiting_handoff.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.waiting_handoff = Some(Instant::now());
+            self.save_session();
+            leave = false;
+        }
+        if let Some(t) = self.waiting_handoff {
+            if !crate::term::handoff::pending() || t.elapsed() > Duration::from_secs(20) {
+                leave = true;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+        if leave {
             self.save_session();
             // _exit skips Drop: take the socket away now
             self.instance = None;

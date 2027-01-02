@@ -195,6 +195,29 @@ impl Pty {
     pub fn hangup(&self) {
         unsafe { libc::kill(self.pid, libc::SIGHUP) };
     }
+
+    /// A terminal whose shell was started by another wgit window (the repository tab moved).
+    pub fn adopt(master: OwnedFd, pid: libc::pid_t) -> Pty {
+        set_cloexec(master.as_raw_fd());
+        Pty {
+            master,
+            pid,
+            own_child: false,
+        }
+    }
+
+    /// Send SIGWINCH to the foreground job even when the size did not change (after the tab
+    /// moved to another window: full-screen programs redraw).
+    pub fn nudge(&self) {
+        let pg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if pg > 0 {
+            unsafe { libc::kill(-pg, libc::SIGWINCH) };
+        }
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.master.as_raw_fd()
+    }
 }
 
 fn set_cloexec(fd: RawFd) {

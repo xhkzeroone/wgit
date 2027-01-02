@@ -23,7 +23,10 @@ Console, Worktrees) or the Terminal at the bottom and a status bar; every divide
 ## Features
 
 - Repository tabs in the title bar; drag a tab out to its own window, or onto another WGit
-  window to merge it there. The tabs of the last session open again at start.
+  window to merge it there. **The shells in its Terminal go along still running** (a build, an
+  SSH session, a program waiting for an answer): their terminals are handed to the other window
+  with their screen and history, as in WTerminal. The tabs of the last session open again at
+  start.
 - **Commit window** (Alt+0): Merge Conflicts, Changes and Unversioned Files with check boxes,
   grouped by directory or not; the checked files are committed, as in IntelliJ (no staging
   area to manage). In a file's diff each changed block has a check box (**commit single
